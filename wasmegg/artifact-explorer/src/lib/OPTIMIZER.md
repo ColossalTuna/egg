@@ -1,6 +1,7 @@
 # The Path of Virtue mission optimizer
 
-Given a set of budgets and game state (player's ships, a fuel budget, a per-slot time horizon, etc.), the optimizer
+Given a set of budgets and game state (player's ships, a fuel budget, a per-slot time horizon, an optional total
+gem budget for every launch in the plan, etc.), the optimizer
 picks integer counts of each launch option so as to maximize the chance of ending
 up with a legendary of **every** artifact the player selected.
 
@@ -13,7 +14,8 @@ score(T) = Q_T \cdot crafts_T + \lambda_T
 $$
 
 $crafts_T$ is how many copies of `T` the player's inventory merged with the dropped
-items from the optimizer's selected missions supports crafting, $\lambda_T$ is `T`'s
+items from the optimizer's selected missions supports crafting (always 0 for a leaf
+target: it has no recipe, so its figure is drop-only), $\lambda_T$ is `T`'s
 expected direct legendary drop count, and $Q_T = -\log(1 - p_{CraftLegendary_T})$ is
 what one craft is worth. The search maximizes
 
@@ -59,9 +61,18 @@ plan's drop rates. If you change anything about the tangent grid, this is the
 property to preserve: an over-estimate reorders candidates slightly, whereas
 letting the approximation leak into a reported figure would make the tool lie.
 
+The grid sits in units of each target's own ceiling theta, capped at a score of 30,
+past which $g$ is flat to the judge's resolution (`SPEC.md` section 4). Without
+the cap, a target that saturates easily put every tangent where $g$ is flat, and
+the search could not tell the empty plan from a certain one. With more than one
+target, a few refinement rounds then add a tangent at the incumbent wherever the
+envelope over-states it, and keep the best judged plan (`SPEC.md` section 5).
+
 ## Search structure
 
-`optimizeFull` states the whole problem as one MILP and hands it to HiGHS. The model,
+`optimizeFull` states the whole problem as one MILP and hands it to HiGHS, re-solving
+it with a tighter envelope for up to four rounds when there are several targets.
+A HiGHS failure propagates as an error rather than reading as an empty plan. The model,
 the outer approximation and HiGHS's own numeric traps are in
 `src/lib/solver/SPEC.md`; the judge's simplex has a separate set, in the header of
 `src/lib/solver/simplex.ts`. What follows is only what a reader of this file needs.
@@ -80,11 +91,41 @@ budgets didn't fully resolve the invariants, so the current deployment was
 tuned to balance runtime with the frequency and severity of the violations. But
 there is a latent mechanism the sweep does not isolate from that explanation:
 the per-target scale $\theta_t$ is an LP maximum computed _subject to the
-budgets_, and the tangent grid is placed in units of theta, so changing a
+budgets_, and the tangent grid is placed in units of theta (capped at 30), so changing a
 budget re-approximates the objective rather than merely enlarging the feasible
 set. How much of the observed violation each mechanism accounts for is open, and
 the A1/A2 monotonicity invariants are not theorems even at proven optimality until
 it is settled.
+
+## Makespan and packing
+
+`timeUnitsUsed` (written to the plan file as `makespanSeconds`) is the **minimized**
+makespan: the busiest slot of the arrangement with the smallest busiest slot the
+packer finds, not of the first arrangement that merely fits. `optimizer-core.ts`
+starts from the better of the feasibility witness and a longest-first (LPT)
+arrangement, then bisects on the capacity it hands `packWitness`, between the lower
+bound max(longest mission, total load / 3) and the busiest slot of a real witness;
+each success tightens the bound to that witness's actual load. The reported figure is
+therefore always the load of an arrangement that exists. It stops within half a
+second (or 1e-9 of the capacity) of the lower bound. Each probe is capped by a count
+of candidate splits tried (`packWitness`'s `stepBudget`), not a clock; if one runs out,
+the search stops at the best real arrangement found so far, which on very large
+plans can be the LPT one.
+If the plan cannot be packed at all, the makespan is a longest-first estimate, as
+before. `runningTimeSeconds` is the raw (unfloored) flight time of that same busiest
+slot. Both are rounded to whole seconds with `Math.round`, which is monotone, so
+`runningTimeSeconds <= timeUnitsUsed` holds after rounding.
+
+`packWitness` scales its tolerance (1e-9 of the capacity) and its memo key's grid
+(2^-40 of the capacity) to the capacity. A fixed absolute tolerance is below one ulp
+once capacity reaches about 1e7 seconds, and whole-unit memo keys merged distinct
+sub-second states.
+
+**Menu inputs.** A NaN `maximumCost` is rejected with a `RangeError` (it would compare
+false against every price and empty the menu); `Infinity` remains the legal "whole
+menu". An option whose `actualTime` is NaN because the launch period was NaN keeps its
+raw duration: a NaN period imposes no floor. An option with no finite raw duration is
+still dropped.
 
 ## The worker boundary
 
@@ -112,7 +153,9 @@ fields on the way out and rebuilt on the way in.
 the newest one's result is delivered — with auto-compute on, a burst of input
 changes queues several solves and every result but the last describes settings
 the user has already moved past. A superseded or torn-down request resolves with
-`null`, which callers read as "no result is coming, leave state alone".
+`null`, which callers read as "no result is coming, leave state alone". A request
+whose `postMessage` throws (for example a `DataCloneError`) is removed from the
+pending map and rejects with that error, since no reply can ever settle it.
 
 The request carries the problem and nothing else; the search budget is fixed at
 compile time in `DEFAULT_TUNING`, as a node count rather than a wall clock, so the
@@ -124,7 +167,9 @@ A target's `legendaryCraftProbability` depends on how many times the player has
 already crafted it. With a save loaded each target uses **its own** crafted count;
 a manual override applies to **every** target. `buildRecipeDag` implements this by
 treating an undefined `previousCraftsOverride` as "read per-target". The override
-feeds `legendaryCraftProbability` only — pricing always reads the real counts.
+feeds `legendaryCraftProbability` only — pricing always reads the real counts. A tier
+with no legendary effect (a T1, or a tier a legacy link can still name) gets a
+`legendaryCraftProbability` of 0 instead of throwing.
 
 `computeOwnedStock` counts the player's stock across all rarities, because each
 can be demoted to common. This is "how many copies you can feed a recipe",
@@ -147,6 +192,14 @@ breakdowns sum back to the pooled totals instead of showing each artifact "using
 whole pool. The root is scaled by that same rule, not exempt from it: a target that is
 itself an ingredient of another selected target gets only its own share of its pool,
 and keeps the pool whole only when nothing else demands it.
+
+## Gem budget
+
+The sidebar's gem field is the plan's **total** gem budget: every launch together costs at most that many
+gems. `ArtifactMissionOptimizer.vue` sends it as `OptimizeArgs.gemBudget`, which reaches the MILP's `gem` row
+and the judge (`solver/SPEC.md`), and leaves `maximumCost` undefined. There is no separate per-ship ceiling:
+a ship dearer than the whole budget cannot be launched even once, so the total already excludes it.
+"Unlimited" sends neither. `maximumCost` stays in `OptimizeArgs` as a menu filter for other callers.
 
 ## Golden egg cost
 
