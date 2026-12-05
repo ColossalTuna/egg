@@ -55,7 +55,7 @@ export function makeStubComponents() {
   const g = globalThis as any;
   const sidebar: { current: SidebarHandle | null } = (g.__b5sidebar ??= { current: null });
   const Sidebar = defineComponent({
-    props: ['playerId', 'exportBlocked', 'waitTimeDays', 'timeBudgetInvalid'],
+    props: ['playerId', 'waitTimeDays', 'timeBudgetInvalid'],
     emits: ['submitPlayerId', 'update:waitTimeDays'],
     setup(props, { emit }) {
       sidebar.current = { props, emit: emit as any };
@@ -63,7 +63,7 @@ export function makeStubComponents() {
     },
   });
   const Card = defineComponent({
-    props: ['solution', 'maxWaitTimeSeconds', 'hasInventory', 'goldenEggBalance', 'targets', 'planCost', 'overProvisioned'],
+    props: ['solution', 'maxWaitTimeSeconds', 'hasInventory', 'goldenEggBalance', 'targets', 'planCost'],
     setup: () => () => h('card'),
   });
   const Panel = defineComponent({ props: ['tree', 'hasInventory'], setup: () => () => h('panel') });
