@@ -630,17 +630,6 @@ export const useActionsStore = defineStore('actions', {
       }
     },
 
-    /** Publish an already simulated and validated timeline in one update. */
-    replaceSimulatedActions(actions: Action[], initialSnapshot?: CalculationsSnapshot) {
-      if (initialSnapshot) this._initialSnapshot = markRaw(initialSnapshot);
-      this.actions = actions.map(action => ({ ...action, endState: markRaw(action.endState) }));
-      if (this.editingGroupId && !this.actions.some(action => action.id === this.editingGroupId)) {
-        this.editingGroupId = null;
-      }
-      this.relinkDependencies();
-      syncStoresToSnapshot(this.effectiveSnapshot);
-    },
-
     startBatch() {
       if (this.batchMode) return;
       this.batchMode = true;

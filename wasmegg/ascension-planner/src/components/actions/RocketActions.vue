@@ -12,8 +12,6 @@
       :tank-level="fuelTankStore.tankLevel"
     />
 
-    <HumilityMissionsImport />
-
     <!-- Mission Grid -->
     <MissionGrid :ftl-level="ftlLevel" :earnings-per-second="earningsPerSecond" />
 
@@ -86,7 +84,6 @@ import { getBoostAwareTimeToSave } from '@/engine/apply';
 import { getSimulationContext } from 'lib/planners/engine/adapter';
 
 import FuelTankGraphic from 'ui/components/planners/actions/rockets/FuelTankGraphic.vue';
-import HumilityMissionsImport from 'ui/components/planners/actions/rockets/HumilityMissionsImport.vue';
 import MissionGrid from 'ui/components/planners/actions/rockets/MissionGrid.vue';
 import MissionSummary from 'ui/components/planners/actions/rockets/MissionSummary.vue';
 
