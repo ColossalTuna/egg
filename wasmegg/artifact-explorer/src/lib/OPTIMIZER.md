@@ -193,6 +193,14 @@ whole pool. The root is scaled by that same rule, not exempt from it: a target t
 itself an ingredient of another selected target gets only its own share of its pool,
 and keeps the pool whole only when nothing else demands it.
 
+## Gem budget
+
+The sidebar's gem field is the plan's **total** gem budget: every launch together costs at most that many
+gems. `ArtifactMissionOptimizer.vue` sends it as `OptimizeArgs.gemBudget`, which reaches the MILP's `gem` row
+and the judge (`solver/SPEC.md`), and leaves `maximumCost` undefined. There is no separate per-ship ceiling:
+a ship dearer than the whole budget cannot be launched even once, so the total already excludes it.
+"Unlimited" sends neither. `maximumCost` stays in `OptimizeArgs` as a menu filter for other callers.
+
 ## Golden egg cost
 
 **One linear row, in two matrices.** The cap has to be written wherever craft counts

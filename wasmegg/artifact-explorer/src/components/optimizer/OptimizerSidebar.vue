@@ -153,7 +153,7 @@
         </div>
 
         <div>
-          <label for="gemCostMode" class="block text-sm text-gray-600">Maximum purchase cost</label>
+          <label for="gemCostMode" class="block text-sm text-gray-600">Total gem budget</label>
           <select
             id="gemCostMode"
             :value="gemCostMode"
@@ -167,7 +167,7 @@
           <div v-if="gemCostMode !== 'unlimited'" class="mt-1 flex items-center gap-2">
             <input
               type="text"
-              aria-label="Maximum purchase cost in gems"
+              aria-label="Total gem budget"
               :disabled="gemCostMode !== 'custom'"
               :value="gemCostFieldValue"
               placeholder="e.g. 10S"
@@ -179,10 +179,10 @@
           </div>
           <p v-if="gemCostInvalid" class="mt-1 text-xs text-red-500">Enter a non-negative amount (e.g. 10S).</p>
           <p v-else-if="gemCostMode === 'custom'" class="mt-1 text-xs text-gray-400">
-            Only schedule ships costing at most this many gems (e.g. 10S = 10 septillion)
+            All the plan's ships together cost at most this many gems (e.g. 10S = 10 septillion)
           </p>
           <p v-else-if="gemCostMode === 'plan'" class="mt-1 text-xs text-gray-400">
-            Per ship: bank on arrival + visit earnings. Select "Override" to change.
+            Total for the visit, across all its ships: bank on arrival + visit earnings. Select "Override" to change.
           </p>
         </div>
 
@@ -555,7 +555,9 @@ export default defineComponent({
       const editable = sourceTankLevel.value === null || overrides.value.tankLevel;
       return editable ? extras.value.tankLevel : sourceTankLevel.value;
     });
-    const tankCapacityLabel = computed(() => formatEIValue(fuelTankSizes[clampTankLevel(shownTankLevel.value)], { trim: true }));
+    const tankCapacityLabel = computed(() =>
+      formatEIValue(fuelTankSizes[clampTankLevel(shownTankLevel.value)], { trim: true })
+    );
 
     // Per-egg amounts to budget against: the plan's bank on arrival at a visit, the save's tank
     // otherwise. Without either there is nothing to budget against and the control would be a dead

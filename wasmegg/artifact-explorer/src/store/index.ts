@@ -208,7 +208,9 @@ export function clampTankLevel(level: number): number {
 }
 
 // The pooled capacity the optimizer budgets against.
-export const effectiveFuelTankCapacity = computed<number>(() => fuelTankSizes[clampTankLevel(effectiveTankLevel.value)]);
+export const effectiveFuelTankCapacity = computed<number>(
+  () => fuelTankSizes[clampTankLevel(effectiveTankLevel.value)]
+);
 
 export const effectiveConfig = computed<ShipsConfig>(() => {
   const player = playerShipsConfig.value;
