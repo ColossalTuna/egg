@@ -3,7 +3,6 @@
     <div class="lg:sticky lg:top-4 self-start">
       <optimizer-sidebar
         :player-id="playerId"
-        :export-blocked="computing || !inputsValid || !!computeError"
         :wait-time-days="waitTimeDays"
         :time-budget-invalid="!timeBudgetValid"
         @submit-player-id="submitPlayerId"
@@ -25,7 +24,6 @@
               :golden-egg-balance="snapshot?.goldenEggs ?? null"
               :targets="view.targets"
               :plan-cost="view.planCost"
-              :over-provisioned="(snapshot?.visitIndex ?? 0) > 0"
             />
             <p v-if="noAnswerMessage && !computing" role="status" class="text-sm text-amber-700">
               {{ noAnswerMessage }}
@@ -110,16 +108,6 @@ import {
 } from '@/store';
 import { formatBudgetValue } from '@/store/budget-input';
 import {
-  activePlanVisit,
-  loadedPlan,
-  clearSolvedVisit,
-  recordSolvedVisit,
-  setVisitWaitTime,
-  waitTimeInputFor,
-} from '@/store/plan';
-import { gemBudgetFor } from '@/lib/plan/read';
-import { projectSolvedVisit } from '@/lib/plan/write';
-import {
   buildRecipeDag,
   computeOwnedStock,
   computeCraftChainTree,
@@ -148,16 +136,12 @@ export default defineComponent({
   setup(props) {
     const { artifactIds } = toRefs(props);
 
-    // Preserve budgets across unmounts and keep plan visits independent.
-    const waitTimeDays = computed(() =>
-      activePlanVisit.value ? waitTimeInputFor(activePlanVisit.value) : missionFilters.value.waitTimeDays
-    );
+    // Read from the store so the budget survives unmounts.
+    const waitTimeDays = computed(() => missionFilters.value.waitTimeDays);
     const maxWaitTimeSeconds = effectiveWaitTimeSeconds;
 
     function updateWaitTime(value: string) {
-      const visit = activePlanVisit.value;
-      if (visit) setVisitWaitTime(visit.visitId, value);
-      else setWaitTimeDays(value);
+      setWaitTimeDays(value);
     }
 
     const timeBudgetValid = computed(() => Number.isFinite(maxWaitTimeSeconds.value) && maxWaitTimeSeconds.value > 0);
@@ -215,14 +199,9 @@ export default defineComponent({
     const noAnswerMessage = ref('');
     const computedResults = ref<OptimizerSolution[]>([]);
     const inputsValid = computed(() => timeBudgetValid.value && costBudgetsValid.value);
-    // Names the field that's blocking a solve, and — for a plan visit whose time budget is empty
-    // because the plan hasn't scheduled its missions yet — says why, rather than pointing at "the
-    // budget" in general.
+    // Names the field that's blocking a solve, rather than pointing at "the budget" in general.
     const invalidBudgetMessage = computed(() => {
       if (!timeBudgetValid.value) {
-        if (activePlanVisit.value && maxWaitTimeSeconds.value === 0) {
-          return "This visit's time budget is empty because the plan hasn't scheduled any Humility missions for it yet. Enter a time budget in the sidebar to solve it anyway.";
-        }
         return 'Enter a valid time budget in the sidebar — a positive duration such as 30, 12d12h, or 10h5m.';
       }
       if (gemCostInvalid.value) return 'Enter a valid total gem budget in the sidebar (e.g. 10S).';
@@ -236,7 +215,6 @@ export default defineComponent({
       time: number;
       inventory: typeof playerInventory.value;
       goldenEggs: number | null;
-      visitIndex: number;
     } | null>(null);
     // The parts of the ships config the solve reads, other than epic research (`enumerateLaunchOptions` and the
     // mission durations and capacities it prices). The rest (the drop-stats target checkboxes, the legacy
@@ -251,7 +229,6 @@ export default defineComponent({
     const questionKey = computed(() =>
       JSON.stringify({
         priceMode: gemCostMode.value,
-        visit: activePlanVisit.value?.visitId,
         targets: artifactIds.value,
         config: {
           ...solveShipsConfig.value,
@@ -336,28 +313,18 @@ export default defineComponent({
         computing.value = false;
         return;
       }
-      const visit = activePlanVisit.value;
-      const plan = loadedPlan.value;
       const key = questionKey.value;
       const requestedSnapshot = {
         time: input.timeCapacityPerSlot,
         inventory: playerInventory.value,
         goldenEggs: playerGoldenEggs.value,
-        visitIndex: visit?.visitIndex ?? 0,
       };
       const effort = missionFilters.value.effort;
-      const gemBudget = visit ? gemBudgetFor(visit, input.timeCapacityPerSlot) : 0;
       computing.value = true;
       computeError.value = '';
       try {
         const solutions = await optimizerClient().run(input);
-        if (
-          requestGeneration !== generation ||
-          plan !== loadedPlan.value ||
-          key !== questionKey.value ||
-          !inputsValid.value
-        )
-          return;
+        if (requestGeneration !== generation || key !== questionKey.value || !inputsValid.value) return;
         if (solutions === null) {
           computing.value = false;
           return;
@@ -366,26 +333,19 @@ export default defineComponent({
         computedResults.value = finalizeSolutions(solutions, input.recipeDag);
         const first = computedResults.value[0];
         noAnswerMessage.value = first ? (noAnswerReason(input, first, effort) ?? '') : '';
-        // Record at the matching request's completion, never via a watcher of live UI state.
-        if (visit) {
-          const solution = computedResults.value[0];
-          if (solution) recordSolvedVisit(projectSolvedVisit({ visit, solution, effort, gemBudget }));
-          else clearSolvedVisit(visit.visitId);
-        }
       } catch (err) {
         if (requestGeneration !== generation) return;
         computeError.value = err instanceof Error ? err.message : String(err);
         noAnswerMessage.value = '';
         computedResults.value = [];
         snapshot.value = null;
-        if (visit) clearSolvedVisit(visit.visitId);
       } finally {
         if (requestGeneration === generation) computing.value = false;
       }
     }
 
     watch(
-      [questionKey, () => loadedPlan.value, loadingPlayer],
+      [questionKey, loadingPlayer],
       () => {
         ++generation; // Retire even a running request before the debounced replacement starts.
         clearTimeout(debounceTimer);
