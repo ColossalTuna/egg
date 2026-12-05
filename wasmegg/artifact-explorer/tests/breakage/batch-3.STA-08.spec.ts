@@ -1,6 +1,6 @@
 // STA-08: with FTL >= 100 the explorer's duration 1 - 0.01 * level is <= 0 (AP caps the level at 60).
 // At max effort the zero/negative missions are dropped by ZERO_TOL; at low effort max(raw, 86400)
-// keeps them, and the raw makespan written to the file goes negative.
+// keeps them, and the raw makespan the solve reports goes negative.
 import { describe, expect, it } from 'vitest';
 import { perfectShipsConfig } from 'lib';
 import { buildRecipeDag } from '@/lib';

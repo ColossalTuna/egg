@@ -37,16 +37,7 @@ import {
   newOverrides,
   OverrideFlags,
 } from './schema';
-import {
-  activePlanVisit,
-  activeVisitSettings,
-  setVisitGemCostMode,
-  setVisitGemCostInput,
-  waitTimeSecondsFor,
-  type GemCostMode,
-} from './plan';
 import { formatBudgetValue, parseBudgetInput } from '@/store/budget-input';
-import { gemBudgetFor } from '@/lib/plan/read';
 export type { ExtrasConfig, MissionFilters, OverrideFlags, EffortLevel } from './schema';
 export { EFFORT_LEVELS, EFFORT_LAUNCH_PERIOD_SECONDS } from './schema';
 
@@ -151,10 +142,9 @@ export const playerGoldenEggs = ref<number | null>(null);
 // Set by ArtifactMissionOptimizer; read by the settings UI.
 export const currentOptimizerArtifactIds = ref<string[]>([]);
 
-// What the tank selector is aimed at while no plan visit is active; a visit keeps its own targets.
-// Module state rather than a ref in Main.vue because `/tank/:ids` is read into it and then
-// replaced away, which remounts the view that read it.
-export const offPlanTankTargets = ref<string[]>([]);
+// What the tank selector is aimed at. Module state rather than a ref in Main.vue because `/tank/:ids`
+// is read into it and then replaced away, which remounts the view that read it.
+export const tankTargets = ref<string[]>([]);
 
 export const playerCraftingLevel = computed<number | null>(() => {
   const xp = playerTotalCraftingXp.value;
@@ -193,14 +183,12 @@ export const effectivePreviousCraftsOverride = computed<number | undefined>(() =
 });
 
 export const effectiveTankLevel = computed<number>(() => {
-  // A plan visit's tank level beats the loaded save's: the plan simulates forward and the save
-  // only knows today. The manual override still beats both.
-  const source = activePlanVisit.value ? activePlanVisit.value.tankLevel : playerTankLevel.value;
-  if (source == null) return extras.value.tankLevel;
-  return overrides.value.tankLevel ? extras.value.tankLevel : source;
+  const player = playerTankLevel.value;
+  if (player == null) return extras.value.tankLevel;
+  return overrides.value.tankLevel ? extras.value.tankLevel : player;
 });
 
-// A tank level read from a save, a plan file or storage can be fractional or outside the table; the table has
+// A tank level read from a save or storage can be fractional or outside the table; the table has
 // no entry for it and a capacity of `undefined` is not a number the solver can use.
 export function clampTankLevel(level: number): number {
   if (!Number.isFinite(level)) return 0;
@@ -214,23 +202,8 @@ export const effectiveFuelTankCapacity = computed<number>(
 
 export const effectiveConfig = computed<ShipsConfig>(() => {
   const player = playerShipsConfig.value;
-  const visit = activePlanVisit.value;
+  if (!player) return config.value;
   const o = overrides.value;
-
-  // Epic research is the one thing a plan visit knows better than the save: the plan carries the
-  // player's levels and has no action that changes them, so its figure holds at every visit. Ship
-  // levels are not in the plan file at all and keep coming from the save.
-  const ftl = o.epicResearchFTLLevel
-    ? config.value.epicResearchFTLLevel
-    : (visit?.epicResearchFTLLevel ?? player?.epicResearchFTLLevel ?? config.value.epicResearchFTLLevel);
-  const zerog = o.epicResearchZerogLevel
-    ? config.value.epicResearchZerogLevel
-    : (visit?.epicResearchZerogLevel ?? player?.epicResearchZerogLevel ?? config.value.epicResearchZerogLevel);
-
-  if (!player) {
-    return { ...config.value, epicResearchFTLLevel: ftl, epicResearchZerogLevel: zerog };
-  }
-
   const shipLevels = { ...player.shipLevels };
   const shipVisibility = { ...player.shipVisibility };
   for (const s of spaceshipList) {
@@ -239,8 +212,10 @@ export const effectiveConfig = computed<ShipsConfig>(() => {
   }
   return {
     ...player,
-    epicResearchFTLLevel: ftl,
-    epicResearchZerogLevel: zerog,
+    epicResearchFTLLevel: o.epicResearchFTLLevel ? config.value.epicResearchFTLLevel : player.epicResearchFTLLevel,
+    epicResearchZerogLevel: o.epicResearchZerogLevel
+      ? config.value.epicResearchZerogLevel
+      : player.epicResearchZerogLevel,
     shipLevels,
     shipVisibility,
     showNodata: config.value.showNodata,
@@ -466,24 +441,11 @@ export function persistExtras(): void {
 export const missionFilters = ref<MissionFilters>(loadMissionFilters());
 
 // The per-egg budget the optimizer should use, or null to budget against tank capacity.
-// The gate for the whole feature: the mode needs a source of per-egg amounts, and the save-backed
-// one needs its flag too, so a flag persisted from an earlier session with no save loaded now
-// falls back on its own.
-//
-// A plan visit is the third source, and it carries its own flag rather than the persisted one: a
-// visit is solved either against the fuel the plan banks on arrival, or against a full tank, which
-// is the answer for a plan that has not scheduled its fuel yet and wants this app to say how much
-// to store. Null is what "full tank" means to the optimizer: the aggregate tank row, one pooled
-// capacity it splits across the eggs however the answer needs.
+// The single gate for the whole feature: the mode needs both the flag and a save with a
+// readable tank, so a flag persisted from an earlier session with no save loaded now
+// falls back on its own. `playerTankFuels` is a shallowRef, so the Map posted to the optimizer
+// worker is a plain Map that structured clone can read.
 export const effectiveFuelByEggCapacity = computed<Map<ei.Egg, number> | null>(() => {
-  const visit = activePlanVisit.value;
-  if (visit) {
-    if (activeVisitSettings.value?.fuelBudget !== 'banked') return null;
-    // Copied rather than returned: this Map is posted to the optimizer worker, and `loadedPlan` is a
-    // deep ref, so the visit's own Map is a reactive proxy, which has no [[MapData]] for structured
-    // clone to read. (`playerTankFuels` below is a shallowRef, which is why it needs no copy.)
-    return new Map(visit.fuelByEgg);
-  }
   if (!missionFilters.value.fuelFromTankContents) return null;
   return playerTankFuels.value;
 });
@@ -497,36 +459,29 @@ export function setEffort(level: EffortLevel): void {
 }
 
 export function setMaxGemCostEnabled(enabled: boolean): void {
-  if (activePlanVisit.value) setVisitGemCostMode(activePlanVisit.value.visitId, enabled ? 'custom' : 'plan');
-  else missionFilters.value.maxGemCostEnabled = enabled;
+  missionFilters.value.maxGemCostEnabled = enabled;
 }
 
 export function setMaxGemCost(cost: number): void {
   if (!Number.isFinite(cost)) return;
-  if (activePlanVisit.value) setVisitGemCostInput(activePlanVisit.value.visitId, String(Math.max(0, cost)));
-  else {
-    standaloneGemDraft.value = null;
-    missionFilters.value.maxGemCost = Math.max(0, cost);
-  }
+  gemDraft.value = null;
+  missionFilters.value.maxGemCost = Math.max(0, cost);
 }
 
 export function setMaxGoldenEggCostEnabled(enabled: boolean): void {
   missionFilters.value.maxGoldenEggCostEnabled = enabled;
 }
 
-export const effectiveWaitTimeSeconds = computed<number>(() => {
-  const visit = activePlanVisit.value;
-  return visit ? waitTimeSecondsFor(visit) : parseDurationDays(missionFilters.value.waitTimeDays);
-});
+export const effectiveWaitTimeSeconds = computed<number>(() => parseDurationDays(missionFilters.value.waitTimeDays));
+
+// 'custom' caps every launch together at the typed total; 'unlimited' leaves the budget out.
+export type GemCostMode = 'custom' | 'unlimited';
 
 // Drafts live outside numeric persisted filters so invalid text cannot silently reuse a cap.
-const standaloneGemDraft = ref<string | null>(null);
+const gemDraft = ref<string | null>(null);
 const craftingDraft = ref<string | null>(null);
-export const gemCostMode = computed<GemCostMode>(
-  () => activeVisitSettings.value?.gemCostMode ?? (missionFilters.value.maxGemCostEnabled ? 'custom' : 'unlimited')
-);
-const gemDraft = computed(() =>
-  activePlanVisit.value ? (activeVisitSettings.value?.gemCostInput ?? null) : standaloneGemDraft.value
+export const gemCostMode = computed<GemCostMode>(() =>
+  missionFilters.value.maxGemCostEnabled ? 'custom' : 'unlimited'
 );
 export const gemCostInput = computed(() => gemDraft.value ?? formatBudgetValue(missionFilters.value.maxGemCost));
 export const craftingCostInput = computed(
@@ -534,21 +489,12 @@ export const craftingCostInput = computed(
 );
 
 export function setGemCostMode(mode: GemCostMode): void {
-  const visit = activePlanVisit.value;
-  if (visit) {
-    if (mode === 'custom' && gemCostMode.value === 'plan') {
-      setVisitGemCostInput(visit.visitId, formatBudgetValue(effectiveMaxGemCost.value ?? 0));
-    }
-    setVisitGemCostMode(visit.visitId, mode);
-  } else missionFilters.value.maxGemCostEnabled = mode === 'custom';
+  missionFilters.value.maxGemCostEnabled = mode === 'custom';
 }
 export function setGemCostInput(raw: string): void {
-  if (activePlanVisit.value) setVisitGemCostInput(activePlanVisit.value.visitId, raw);
-  else {
-    const value = parseBudgetInput(raw);
-    if (Number.isFinite(value)) missionFilters.value.maxGemCost = value;
-    standaloneGemDraft.value = raw;
-  }
+  const value = parseBudgetInput(raw);
+  if (Number.isFinite(value)) missionFilters.value.maxGemCost = value;
+  gemDraft.value = raw;
 }
 export function setCraftingCostInput(raw: string): void {
   const value = parseBudgetInput(raw);
@@ -557,10 +503,8 @@ export function setCraftingCostInput(raw: string): void {
 }
 // A field shows four significant figures; a cap nobody has typed over is still enforced to the digit.
 export const effectiveMaxGemCost = computed<number | undefined>(() => {
-  if (gemCostMode.value === 'custom')
-    return gemDraft.value === null ? missionFilters.value.maxGemCost : parseBudgetInput(gemDraft.value);
-  const visit = activePlanVisit.value;
-  return visit && gemCostMode.value === 'plan' ? gemBudgetFor(visit, effectiveWaitTimeSeconds.value) : undefined;
+  if (gemCostMode.value !== 'custom') return undefined;
+  return gemDraft.value === null ? missionFilters.value.maxGemCost : parseBudgetInput(gemDraft.value);
 });
 export const effectiveCraftingBudget = computed<number | undefined>(() => {
   if (!missionFilters.value.maxGoldenEggCostEnabled) return undefined;

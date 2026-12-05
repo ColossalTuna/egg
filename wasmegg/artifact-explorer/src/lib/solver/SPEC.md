@@ -63,7 +63,7 @@ two ships that differ only in price put the plan on the cheaper one (SOL-14), an
 two that differ only in raw duration under the same launch-period floor report the
 same running time whichever order they arrive in (SOL-15). The group's seconds are
 its representative's, so the time a plan is optimized under is the time of the
-launch it exports.
+launch it reports.
 
 Three inputs are malformed rather than free, and are read that way:
 

@@ -1,9 +1,7 @@
-// Batch 6 state/seam scenarios: STA-10, 11, 14, 17, 18, 19, 20, 22, 24, 26, 28, 29.
-import { readFileSync, readdirSync } from 'node:fs';
+// Batch 6 state scenarios: STA-14, 17, 18, 19, 20, 22, 24, 28, 29.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ei, fuelTankSizes, MissionType, shipLevelLaunchPointThresholds } from 'lib';
 
-import { parsePlanSave, sliceHumilityVisits } from '@/lib/plan/read';
 import { normalizeProblem } from '@/lib/solver/types';
 import { finalizeSolutions } from '@/lib';
 import { makeSolution } from '../unit/spec-helpers';
@@ -12,10 +10,7 @@ const Spaceship = ei.MissionInfo.Spaceship;
 const DurationType = ei.MissionInfo.DurationType;
 const Status = ei.MissionInfo.Status;
 
-const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
-
 let store: typeof import('@/store');
-let plan: typeof import('@/store/plan');
 let ls: Record<string, string>;
 
 beforeEach(async () => {
@@ -24,16 +19,9 @@ beforeEach(async () => {
   vi.stubGlobal('window', { location: { pathname: '/artifact-explorer/' } });
   vi.stubGlobal('localStorage', ls);
   store = await import('@/store');
-  plan = await import('@/store/plan');
   store.clearPlayerData();
   store.setOverrideTankLevel(false);
 });
-
-function visitsFrom(mutate: (p: any) => void = () => {}) {
-  const p = fixture('ascension-plan.json');
-  mutate(p);
-  return sliceHumilityVisits(parsePlanSave(p));
-}
 
 function backupWith(opts: {
   ftl?: number;
@@ -58,23 +46,6 @@ function backupWith(opts: {
     },
   } as unknown as ei.IBackup;
 }
-
-describe('STA-10 missing epic research in plan overrides the save', () => {
-  it('a plan with no epicResearchLevels does not zero out the save FTL 60', () => {
-    store.setPlayerData(backupWith({ ftl: 60 }));
-    expect(store.playerShipsConfig.value!.epicResearchFTLLevel).toBe(60);
-    plan.setLoadedPlan(
-      'no-epic',
-      visitsFrom(p => {
-        p.initialState = {}; // no epicResearchLevels
-      })
-    );
-    plan.setCurrentVisit(plan.loadedPlan.value!.visits[0].visitId);
-    expect(plan.activePlanVisit.value!.epicResearchFTLLevel).toBe(0);
-    // BREAKAGE STA-10: expected the save's 60 (the plan said nothing), actual 0
-    expect(store.effectiveConfig.value.epicResearchFTLLevel).toBe(60);
-  });
-});
 
 describe('STA-17 launch-point rounding', () => {
   it('25 LONG Millennium Chicken missions reach level 2 (threshold 35)', () => {
@@ -101,75 +72,11 @@ describe('STA-17 launch-point rounding', () => {
   });
 });
 
-describe('STA-11 epic research out of range', () => {
-  it('rejects or clamps FTL 150 / -5 and Zero-G 99 from a plan file', () => {
-    let visits: ReturnType<typeof visitsFrom> | undefined;
-    let threw = false;
-    try {
-      visits = visitsFrom(p => {
-        p.initialState.epicResearchLevels = { afx_mission_time: 150, afx_mission_capacity: 99 };
-      });
-    } catch {
-      threw = true;
-    }
-    if (!threw) {
-      const v = visits![0];
-      const dur = new MissionType(Spaceship.HENERPRISE, DurationType.EPIC).boostedDurationSecondsAtLevel(
-        v.epicResearchFTLLevel
-      );
-      // BREAKAGE STA-11: expected throw or clamp; actual FTL 150 -> negative duration
-      expect(dur).toBeGreaterThan(0);
-      expect(v.epicResearchZerogLevel).toBeLessThanOrEqual(10);
-    }
-  });
-  it('rejects or clamps a negative FTL level', () => {
-    let visits: ReturnType<typeof visitsFrom> | undefined;
-    try {
-      visits = visitsFrom(p => {
-        p.initialState.epicResearchLevels = { afx_mission_time: -5, afx_mission_capacity: 0 };
-      });
-    } catch {
-      return;
-    }
-    // BREAKAGE STA-11
-    expect(visits[0].epicResearchFTLLevel).toBeGreaterThanOrEqual(0);
-  });
-});
-
 describe('STA-14 tank level out of range', () => {
-  it('a plan tankLevel of 8 yields a usable capacity (or is rejected)', () => {
-    let visits: ReturnType<typeof visitsFrom> | undefined;
-    try {
-      visits = visitsFrom(p => {
-        for (const a of p.actions) a.endState.tankLevel = 8;
-      });
-    } catch {
-      return; // rejecting is acceptable
-    }
-    plan.setLoadedPlan('tank8', visits);
-    plan.setCurrentVisit(visits[0].visitId);
-    expect(store.effectiveTankLevel.value).toBe(8);
-    // BREAKAGE STA-14: expected finite positive capacity, actual undefined
-    expect(Number.isFinite(store.effectiveFuelTankCapacity.value)).toBe(true);
-  });
   it('the solver would see capacity 0 (not an error) for that undefined value', () => {
     const norm = normalizeProblem({ fuelCapacity: fuelTankSizes[8] } as never);
     // BREAKAGE STA-14: silently becomes 0
     expect(norm.fuelCapacity).toBeGreaterThan(0);
-  });
-  it('a fractional plan tankLevel (7.5) yields a usable capacity (or is rejected)', () => {
-    let visits: ReturnType<typeof visitsFrom> | undefined;
-    try {
-      visits = visitsFrom(p => {
-        for (const a of p.actions) a.endState.tankLevel = 7.5;
-      });
-    } catch {
-      return;
-    }
-    plan.setLoadedPlan('tank75', visits);
-    plan.setCurrentVisit(visits[0].visitId);
-    // BREAKAGE STA-14
-    expect(Number.isFinite(store.effectiveFuelTankCapacity.value)).toBe(true);
   });
   it('a stored extras.tankLevel of 9 or -1 is not accepted as-is', async () => {
     for (const bad of [9, -1]) {
@@ -265,22 +172,6 @@ describe('STA-24 fuelByEgg total summation order', () => {
     const finalized = sol.fuelByEgg.get(ei.Egg.CURIOSITY)!;
     // BREAKAGE STA-24 (harmless): differs in the last bits
     expect(finalized).toBe(core);
-  });
-});
-
-describe('STA-26 arrival dates are never consumed', () => {
-  it('arrivalTimestamp is read by no module other than plan/read.ts', () => {
-    const hits: string[] = [];
-    const walk = (dir: URL) => {
-      for (const e of readdirSync(dir, { withFileTypes: true })) {
-        const u = new URL(e.name + (e.isDirectory() ? '/' : ''), dir);
-        if (e.isDirectory()) walk(u);
-        else if (/\.(ts|vue)$/.test(e.name) && readFileSync(u, 'utf8').includes('arrivalTimestamp')) hits.push(u.pathname);
-      }
-    };
-    walk(new URL('../../src/', import.meta.url));
-    // Fact check only: the consumer the doc comment promises (2x capacity event lookup) does not exist.
-    expect(hits.map(h => h.split('/src/')[1])).toEqual(['lib/plan/read.ts']);
   });
 });
 

@@ -99,8 +99,7 @@ it is settled.
 
 ## Makespan and packing
 
-`timeUnitsUsed` (written to the plan file as `makespanSeconds`) is the **minimized**
-makespan: the busiest slot of the arrangement with the smallest busiest slot the
+`timeUnitsUsed` is the **minimized** makespan: the busiest slot of the arrangement with the smallest busiest slot the
 packer finds, not of the first arrangement that merely fits. `optimizer-core.ts`
 starts from the better of the feasibility witness and a longest-first (LPT)
 arrangement, then bisects on the capacity it hands `packWitness`, between the lower
