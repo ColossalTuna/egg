@@ -276,9 +276,10 @@ function outerApproximation(model: Model, solve: MilpSolve, tuning: Tuning, best
 }
 
 // The plans that need no MILP: each group alone, flown as often as its own budgets and the slots allow.
-// Tried only when nothing else scored above -Infinity, so that a numerically unwritable model, an
-// unusable scale LP or an empty OA incumbent never stands as the answer while a single-group plan
-// scores positive.
+// Tried whenever the search left no plan that launches anything, so that a numerically unwritable model,
+// an unusable scale LP or an empty OA incumbent never stands as the answer while a single-group plan
+// beats it. That includes an empty plan scoring finitely on owned inventory alone: `offer` keeps it
+// unless a launch strictly improves on it.
 function singleGroupPlans(model: Model, best: Incumbent): void {
   const capacity = model.timeCapacitySeconds;
   for (let g = 0; g < model.groups.length; g++) {
@@ -312,7 +313,7 @@ export function solveWith(
     // the caller reports an error rather than recording an empty plan as an answer (STA-13).
     if (!(error instanceof RowRangeError)) throw error;
   }
-  if (!(best.value > -Infinity)) singleGroupPlans(model, best);
+  if (best.counts.every(n => n === 0)) singleGroupPlans(model, best);
 
   return emit(problem, model, best.counts, report);
 }

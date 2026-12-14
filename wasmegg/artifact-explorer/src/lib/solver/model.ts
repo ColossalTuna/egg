@@ -416,8 +416,10 @@ export function buildModel(raw: PlanProblem): Model {
   }
   // Cheapest member first: it is the one `emit` launches. Gem cost, then budgeted seconds (members share
   // a `timeFraction`, which two durations an ulp apart can), then raw duration (the same budget, finished
-  // sooner), then index for a total order. The group's seconds are then its representative's, so the
-  // time the plan is optimized under is the time of the launch it exports (SOL-25).
+  // sooner), then index for a total order. The group's seconds and cap are then its representative's, so the
+  // time the plan is optimized under is the time of the launch it exports (SOL-25), and the count it may
+  // launch is the one that launch's own price and duration allow: members merge on fractions, and two raw
+  // costs an ulp apart can share a fraction yet floor to different caps.
   const byIndex = new Map(candidates.map(c => [c.index, c]));
   for (const grp of groups) {
     grp.members.sort((a, b) => {
@@ -430,7 +432,9 @@ export function buildModel(raw: PlanProblem): Model {
         a - b
       );
     });
-    grp.timeSeconds = byIndex.get(grp.members[0])!.timeSeconds;
+    const representative = byIndex.get(grp.members[0])!;
+    grp.timeSeconds = representative.timeSeconds;
+    grp.cap = representative.cap;
   }
 
   // Dropped before `craftUpperBounds`, which counts every group at its cap: fewer groups only tightens a

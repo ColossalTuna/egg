@@ -61,9 +61,11 @@ yields. A merged group launches its **cheapest member**, `members[0]`: lowest ge
 cost, then fewest budgeted seconds, then lowest raw duration, then lowest index. So
 two ships that differ only in price put the plan on the cheaper one (SOL-14), and
 two that differ only in raw duration under the same launch-period floor report the
-same running time whichever order they arrive in (SOL-15). The group's seconds are
-its representative's, so the time a plan is optimized under is the time of the
-launch it exports.
+same running time whichever order they arrive in (SOL-15). The group's seconds and
+cap are its representative's, so the time a plan is optimized under is the time of
+the launch it exports, and the count it may fly is the one that launch's own price
+and duration allow (two raw costs an ulp apart can share a fraction and still floor
+to different caps).
 
 Three inputs are malformed rather than free, and are read that way:
 
@@ -168,7 +170,10 @@ the whole horizon — seconds of it on a month-long plan.
 `fuel_a` is one row per fuel axis, normalized to a budget of 1. `gem` is the
 **total** gem cap across every launch of the plan, written only when the problem
 sets `gemBudget`, normalized the same way: one launch of a group draws
-`cost / gemBudget` of it. It is a constraint of the problem, not a per-ship filter
+`cost / gemBudget` of it. It is left out when every group flown to its column cap
+still fits (`gemCapIsSlack`): such a row bounds nothing, and with a budget far
+above the menu's prices its fractions can span wider than the ingestion window,
+which would throw `RowRangeError` and skip the MILP for a cap that never binds. It is a constraint of the problem, not a per-ship filter
 (a per-ship price ceiling stays upstream, on the menu), so it sits in the MILP, in
 `fitsBudgets`, and in the judge: `evaluateCounts` scores an allocation over the cap
 at `-Infinity`.
@@ -354,11 +359,12 @@ envelope unchanged. On the SOL-23 instances (two near-certain targets, theta ~9-
 the placebo left every gap where it was, 1.6e-6 to 5.1e-5 nats. The real rounds
 closed all four below 1e-7. The gain is the envelope, not a restart.
 
-**Fallback.** When nothing has scored above `-Infinity` (the scale LPs gave no
-usable theta, the model had a row no scale can write, or the OA incumbent was
-empty or unjudgeable), `singleGroupPlans` tries each group alone, flown as often
-as its own budgets and the slots allow, and keeps the best judged one. The empty
-plan is never accepted while a single-group plan scores positive.
+**Fallback.** When the search leaves no plan that launches anything (the scale
+LPs gave no usable theta, the model had a row no scale can write, or the OA
+incumbent was empty or unjudgeable), `singleGroupPlans` tries each group alone,
+flown as often as its own budgets and the slots allow, and keeps the best judged
+one. This runs even when the empty plan scores finitely on owned inventory alone:
+the empty plan is kept only if no single-group plan strictly beats it.
 
 What comes back is a _judged_ plan, never the MILP's answer on faith: the
 incumbent is scored by `evaluator.ts`, an independent re-derivation of the

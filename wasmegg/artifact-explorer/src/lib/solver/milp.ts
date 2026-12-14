@@ -219,6 +219,15 @@ interface Core {
   columnIsInteger: Uint8Array;
 }
 
+// Whether the total gem cap holds at every point the columns allow: each group total is bounded by its
+// `cap`, so the row's largest possible load is the sum of `gemFraction * cap`. Exact, with no tolerance,
+// so a cap that could bind by as little as an ulp keeps its row.
+export function gemCapIsSlack(model: Model): boolean {
+  let load = 0;
+  for (const grp of model.groups) if (grp.gemFraction > 0) load += grp.gemFraction * grp.cap;
+  return load <= 1;
+}
+
 function buildCore(model: Model, qs: readonly number[], theta: readonly number[], variant: Variant): Core {
   const withZ = variant === 'oa';
   const layout = layoutOf(model, variant);
@@ -283,7 +292,10 @@ function buildCore(model: Model, qs: readonly number[], theta: readonly number[]
   }
 
   // The total gem cap, normalized like the fuel rows: one launch of a group draws `gemFraction` of it.
-  if (Number.isFinite(model.gemBudget)) {
+  // Left out when every group flown to its column cap still fits: the row then bounds nothing, and a budget
+  // far above the menu's prices would otherwise write a row whose fractions span wider than HiGHS's
+  // ingestion window, throwing `RowRangeError` and skipping the MILP for a cap that never binds.
+  if (Number.isFinite(model.gemBudget) && !gemCapIsSlack(model)) {
     rows.begin('gem');
     for (let g = 0; g < layout.groups; g++) rows.add(layout.groupTotalBase + g, model.groups[g].gemFraction);
     rows.end(-INF, 1);

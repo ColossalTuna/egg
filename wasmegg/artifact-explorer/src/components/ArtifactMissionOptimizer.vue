@@ -104,6 +104,7 @@ import {
   missionFilters,
   playerGoldenEggs,
   playerInventory,
+  clearPlayerData,
   setPlayerData,
   setWaitTimeDays,
   type EffortLevel,
@@ -177,13 +178,17 @@ export default defineComponent({
       try {
         const data = await requestFirstContact(id);
         if (request !== playerRequest) return;
+        // A partial save is cleared by setPlayerData; no save at all must clear the previous one too.
         if (data.backup) setPlayerData(data.backup);
+        else clearPlayerData();
         // What setPlayerData needs to replace the player's data; anything less is no save.
         if (!data.backup?.game || !data.backup.artifactsDb) {
           playerLoadError.value = `Could not load the save for ${id}: no save was returned.`;
         }
       } catch (err) {
         if (request !== playerRequest) return;
+        // The previous player's data would otherwise be solved, and shown, under this player's id.
+        clearPlayerData();
         playerLoadError.value = `Could not load the save for ${id}: ${err instanceof Error ? err.message : String(err)}.`;
       } finally {
         if (request === playerRequest) loadingPlayer.value = false;
@@ -423,7 +428,7 @@ export default defineComponent({
       const time = input.timeCapacityPerSlot;
       const floor = EFFORT_LAUNCH_PERIOD_SECONDS[effort];
       if (floor > time) {
-        return `Nothing launches: at ${effort} effort each launch holds a slot for at least ${formatDuration(floor, true)}, longer than the ${formatDuration(time, true)} time budget. Lower the effort or raise the time budget.`;
+        return `Nothing launches: at ${effort} effort each launch holds a slot for at least ${formatDuration(floor, true)}, longer than the ${formatDuration(time, true)} time budget. Raise the effort or the time budget.`;
       }
       const fitting = input.options.filter(o => o.actualTime <= time);
       if (fitting.length === 0) {
