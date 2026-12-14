@@ -201,3 +201,26 @@ describe('STA-29 stored mission filters without maxGemCost', () => {
     expect(store.effectiveMaxGemCost.value).toBeGreaterThan(0);
   });
 });
+
+// `decodeMessage` returns `toObject(decoded)`, which omits unset fields, so an epic research entry the
+// save stores without a level arrives with `level: undefined` rather than protobuf's default of 0.
+describe('epic research entry with no level', () => {
+  function backupWithLevellessResearch(eiUserId?: string): ei.IBackup {
+    const b = backupWith({});
+    b.game!.epicResearch = [{ id: 'afx_mission_time' }, { id: 'afx_mission_capacity' }];
+    if (eiUserId) b.eiUserId = eiUserId;
+    return b;
+  }
+
+  it('reads as level 0 in the effective config, not undefined', () => {
+    store.setPlayerData(backupWithLevellessResearch());
+    expect(store.effectiveConfig.value.epicResearchFTLLevel).toBe(0);
+    expect(store.effectiveConfig.value.epicResearchZerogLevel).toBe(0);
+  });
+
+  it('seeds level 0 into the manual config on a first load', () => {
+    store.setPlayerData(backupWithLevellessResearch('EI1111111111111111'));
+    expect(store.config.value.epicResearchFTLLevel).toBe(0);
+    expect(store.config.value.epicResearchZerogLevel).toBe(0);
+  });
+});

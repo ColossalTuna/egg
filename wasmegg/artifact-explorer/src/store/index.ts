@@ -285,6 +285,12 @@ export function setPlayerData(backup: ei.IBackup): void {
   }
 
   const base = newShipsConfig(backup.game);
+  // The save arrives through `toObject`, which drops unset fields, so an epic research entry stored
+  // without a level reaches `newShipsConfig` as `undefined`. Read it as protobuf's default of 0: left
+  // undefined it makes every capacity NaN and the solver drops those yields without a word, and the
+  // first-load seed below would copy it into the manual config as well.
+  base.epicResearchFTLLevel ??= 0;
+  base.epicResearchZerogLevel ??= 0;
 
   const launchPointTenths: Partial<Record<Spaceship, number>> = {};
   const hasLaunched: Partial<Record<Spaceship, boolean>> = {};
