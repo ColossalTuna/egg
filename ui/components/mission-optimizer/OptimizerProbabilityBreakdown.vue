@@ -1,7 +1,7 @@
 <template>
   <details class="mt-3">
     <summary class="cursor-pointer text-gray-500 hover:text-gray-700 select-none">
-      Probability breakdown<template v-if="heading"> — {{ heading }}</template>
+      Probability breakdown<template v-if="heading">: {{ heading }}</template>
     </summary>
 
     <div class="mt-2 text-xs bg-gray-50 rounded p-2 space-y-0.5">
@@ -12,28 +12,25 @@
         <span class="text-green-700 font-medium">Crafting: {{ formatProbabilityForDisplay(craftProbability) }}</span>
       </div>
       <div class="pl-6 text-gray-500">
-        This plan can attempt {{ expectedCrafts.toFixed(2) }} craft{{
-          expectedCrafts.toFixed(2) === '1.00' ? '' : 's'
-        }}, each with a {{ formatProbabilityForDisplay(pCraft) }} chance of turning up a legendary.
+        The plan makes {{ expectedCrafts.toFixed(2) }} craft{{ expectedCrafts.toFixed(2) === '1.00' ? '' : 's' }} on
+        average, each with a {{ formatProbabilityForDisplay(pCraft) }} chance of a legendary.
       </div>
       <div class="pl-3">
         <span class="text-blue-700 font-medium">Direct drops: {{ formatProbabilityForDisplay(dropProbability) }}</span>
       </div>
-      <div class="pl-6 text-gray-500">
-        The missions are expected to drop about {{ formatExpectedCount(lambda) }} legendaries directly.
-      </div>
+      <div class="pl-6 text-gray-500">The missions drop {{ formatExpectedCount(lambda) }} legendaries on average.</div>
       <div class="pl-3 text-gray-400">
-        You miss out only if every craft and every drop fails, so together they give
-        {{ formatProbabilityForDisplay(bestProbability) }} overall.
+        One legendary from either source is enough, so together they give
+        {{ formatProbabilityForDisplay(bestProbability) }}.
       </div>
     </div>
 
     <template v-if="craftChainTree">
       <div class="text-xs font-medium text-gray-500 uppercase tracking-wide mt-3 mb-1">
-        Craft chain<template v-if="craftChainCost > 0.5"> — <scaled-value :value="craftChainCost" /> GE</template>
+        Craft chain<template v-if="craftChainCost > 0.5"> (<scaled-value :value="craftChainCost" /> GE)</template>
       </div>
       <div class="flex items-baseline gap-1 text-xs py-0.5 font-medium text-gray-700 pl-1">
-        Target: {{ expectedCrafts.toFixed(2) }} craftable
+        Expected crafts: {{ expectedCrafts.toFixed(2) }}
       </div>
       <ul class="text-xs">
         <optimizer-recipe-tree-row :node="craftChainTree">
@@ -117,9 +114,9 @@ export default defineComponent({
     hasInventory: { type: Boolean, required: true },
   },
   setup(props) {
-    // Owned stock is whole at n=1 but demand-split (so fractional) for n>=2.
+    // Owned stock is a whole number for one target, but can be a fraction when several targets share it.
     const formatCount = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
-    // This target's share of the plan's bill, not the plan total.
+    // This target's share of the plan's crafting cost.
     const craftChainCost = computed(() => computeCraftChainCost(props.craftChainTree));
     return { formatCount, craftChainCost, formatExpectedCount, formatProbabilityForDisplay };
   },

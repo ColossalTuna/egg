@@ -30,9 +30,8 @@ const router = createRouter({
         },
       ],
     },
-    // Inbound only. The selection no longer lives in the URL, but `Share` still writes links in
-    // this shape and every one already out there has to keep resolving, so Main reads the ids out
-    // of the param into the store and replaces the address with `/`.
+    // Only for opening shared and bookmarked links: Main reads the ids into the store and redirects to `/`. `Share`
+    // writes links in this shape.
     {
       name: 'tank',
       path: '/tank/:tankPlannerArtifactId/',

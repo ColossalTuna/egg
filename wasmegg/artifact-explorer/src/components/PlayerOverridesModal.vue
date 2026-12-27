@@ -30,10 +30,10 @@
             <DialogTitle as="h3" class="text-center text-base font-medium text-gray-900">Ships</DialogTitle>
             <p class="text-center text-xs text-gray-500 -mt-2">
               <template v-if="player">
-                Availability and star levels were loaded from your save. Override a ship to set a custom value.
+                Availability and star levels come from your save. Tick Override to use custom values for a ship.
               </template>
               <template v-else>
-                Tick the ships the optimizer may launch; click the stars to set each ship's level.
+                Tick the ships the optimizer may launch. Click the stars to set a ship's level.
               </template>
             </p>
 
@@ -45,7 +45,6 @@
             </button>
 
             <template v-if="!player">
-              <!-- No save loaded: edit the manual fleet directly. -->
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 pt-1">
                 <div v-for="ship in spaceshipList" :key="ship" class="flex items-center gap-2 min-w-0">
                   <input
@@ -54,7 +53,7 @@
                     :name="`po_ship_visibility_${ship}`"
                     type="checkbox"
                     class="focus:ring-green-500 h-3.5 w-3.5 text-green-600 border-gray-300 rounded flex-shrink-0"
-                    title="Ticked ships can be launched by the optimizer"
+                    title="Tick to let the optimizer launch this ship"
                   />
                   <label
                     :for="`po_ship_visibility_${ship}`"
@@ -91,19 +90,18 @@
             </template>
 
             <template v-else>
-              <!-- Save loaded: per-ship choice between save values and manual values. -->
-              <!-- Column headers (desktop only; mobile uses inline labels per card). -->
+              <!-- Column headers. On a phone each ship's card has its own labels. -->
               <div
                 class="hidden sm:grid grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-x-3 items-center px-1 text-[11px] font-medium uppercase tracking-wide text-gray-400"
               >
                 <span>Ship</span>
                 <span class="w-40">From save</span>
-                <span class="w-14 text-center">Override?</span>
-                <span class="w-44">Custom value</span>
+                <span class="w-14 text-center">Override</span>
+                <span class="w-44">Custom</span>
               </div>
               <p class="text-xs text-gray-400 px-1 sm:-mt-1">
-                The checkbox marks a ship as launchable; the stars are its level. The optimizer uses whichever side
-                isn't grayed out.
+                A tick means the optimizer may launch the ship, and the stars are its level. The side that is grayed out
+                is not used.
               </p>
 
               <div class="border-t border-gray-100 divide-y divide-gray-100 sm:divide-gray-50">
@@ -116,11 +114,10 @@
                     spaceshipName(ship)
                   }}</span>
 
-                  <!-- Save values (read-only) -->
                   <div
                     class="flex items-center gap-1.5 mt-2 sm:mt-0 sm:w-40"
-                    :class="isManual(ship) ? 'opacity-40' : ''"
-                    :title="isManual(ship) ? 'Ignored while manual is on' : 'Currently in use'"
+                    :class="isOverridden(ship) ? 'opacity-40' : ''"
+                    :title="isOverridden(ship) ? 'Not used while Override is ticked' : 'In use'"
                   >
                     <span class="sm:hidden w-20 flex-shrink-0 text-[11px] uppercase tracking-wide text-gray-400">
                       From save
@@ -139,27 +136,23 @@
                     />
                   </div>
 
-                  <!-- Manual toggle -->
                   <div class="flex items-center gap-1.5 mt-1 sm:mt-0 sm:justify-self-center">
                     <span class="sm:hidden w-20 flex-shrink-0 text-[11px] uppercase tracking-wide text-gray-400">
-                      Override?
+                      Override
                     </span>
                     <input
                       type="checkbox"
                       class="h-3.5 w-3.5 text-amber-600 border-gray-300 rounded focus:ring-amber-500"
-                      :checked="isManual(ship)"
-                      :title="
-                        isManual(ship) ? 'Untick to go back to your save values' : 'Tick to set this ship manually'
-                      "
-                      @change="setManual(ship, ($event.target as HTMLInputElement).checked)"
+                      :checked="isOverridden(ship)"
+                      :title="isOverridden(ship) ? 'Untick to use your save values' : 'Tick to use custom values'"
+                      @change="setOverridden(ship, ($event.target as HTMLInputElement).checked)"
                     />
                   </div>
 
-                  <!-- Manual values (editable once manual is on) -->
                   <div
                     class="flex items-center gap-1.5 mt-1 sm:mt-0 sm:w-44"
-                    :class="isManual(ship) ? '' : 'opacity-40'"
-                    :title="isManual(ship) ? 'Currently in use' : 'Ignored until manual is on'"
+                    :class="isOverridden(ship) ? '' : 'opacity-40'"
+                    :title="isOverridden(ship) ? 'In use' : 'Not used until Override is ticked'"
                   >
                     <span class="sm:hidden w-20 flex-shrink-0 text-[11px] uppercase tracking-wide text-gray-400">
                       Custom
@@ -168,7 +161,7 @@
                       type="checkbox"
                       class="h-3.5 w-3.5 text-green-600 border-gray-300 rounded focus:ring-green-500 flex-shrink-0 disabled:cursor-not-allowed"
                       :checked="config.shipVisibility[ship]"
-                      :disabled="!isManual(ship)"
+                      :disabled="!isOverridden(ship)"
                       @change="setShipVisibility(ship, ($event.target as HTMLInputElement).checked)"
                     />
                     <ShipStars
@@ -176,7 +169,7 @@
                       :label="spaceshipName(ship)"
                       :level="config.shipLevels[ship]"
                       :max="shipMaxLevel(ship)"
-                      :interactive="isManual(ship)"
+                      :interactive="isOverridden(ship)"
                       @set="(lvl: number) => setShipLevel(ship, lvl)"
                     />
                   </div>
@@ -234,10 +227,10 @@ export default defineComponent({
     ShipStars,
   },
   setup() {
-    // Level and visibility overrides are stored as separate flags, but the UI
-    // treats "manual" as one per-ship switch covering both.
-    const isManual = (ship: Spaceship) => !!(overrides.value.shipLevels[ship] || overrides.value.shipVisibility[ship]);
-    const setManual = (ship: Spaceship, b: boolean) => {
+    // Level and visibility have separate stored flags, which one Override checkbox per ship sets together.
+    const isOverridden = (ship: Spaceship) =>
+      !!(overrides.value.shipLevels[ship] || overrides.value.shipVisibility[ship]);
+    const setOverridden = (ship: Spaceship, b: boolean) => {
       setOverrideShipLevel(ship, b);
       setOverrideShipVisibility(ship, b);
     };
@@ -257,8 +250,8 @@ export default defineComponent({
       spaceshipList,
       spaceshipName,
       shipMaxLevel,
-      isManual,
-      setManual,
+      isOverridden,
+      setOverridden,
       setShipLevel,
       setShipVisibility,
       takeControlOfAllShips,

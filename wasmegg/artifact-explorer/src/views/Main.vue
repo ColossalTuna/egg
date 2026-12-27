@@ -84,7 +84,7 @@ export default defineComponent({
       }
     });
 
-    // The tank selection lives in the store. Changes do not navigate.
+    // The optimizer's artifacts live in the store. Changing them does not navigate.
     const selectedTankArtifactIds = computed<string[]>({
       get: () => tankTargets.value,
       set: ids => {
@@ -92,7 +92,7 @@ export default defineComponent({
       },
     });
 
-    // Import targets from legacy links on arrival, then return to the home route.
+    // A `/tank/:ids` link: read its artifacts into the store, then go to the home route.
     watch(
       tankPlannerArtifactId,
       current => {

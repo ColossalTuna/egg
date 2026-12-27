@@ -15,7 +15,7 @@ import { computed, defineComponent } from 'vue';
 
 import { formatEIValue } from 'lib';
 
-// Game units with the full value, rounded to two decimal places, on hover.
+// The value in game units (`1.2M`). Hovering shows the full number, to two decimal places.
 export default defineComponent({
   props: {
     value: { type: Number, required: true },

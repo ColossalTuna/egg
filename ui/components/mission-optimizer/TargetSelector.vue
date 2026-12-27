@@ -47,11 +47,10 @@
     />
 
     <p v-if="replacingArtifact" class="text-xs text-gray-500">
-      Pick a replacement for {{ replacingArtifact.display }}, or
+      Pick a replacement for {{ replacingArtifact.display }} or
       <button type="button" class="underline hover:text-gray-700 focus:outline-none" @click="cancelReplace">
-        cancel
-      </button>
-      .
+        cancel</button
+      >.
     </p>
 
     <div
@@ -60,8 +59,8 @@
       class="flex items-start gap-2 rounded-md bg-yellow-50 border border-yellow-200 text-yellow-800 text-sm px-3 py-2"
     >
       <span class="flex-1">
-        Optimizing for 3 or more artifacts at once splits your missions across every target, so the joint chance of
-        getting all of them drops quickly.
+        With 3 or more artifacts your missions are split between them, so the joint chance of getting all of them drops
+        quickly.
       </span>
       <button
         type="button"
@@ -94,10 +93,10 @@ const props = defineProps({
     type: Array as PropType<string[]>,
     required: true,
   },
-  // The question the picker answers. An empty string drops the label, for a host that has its own heading.
+  // Empty for a host that has its own heading: no label is shown.
   label: {
     type: String,
-    default: 'What is the most efficient ship to get this item, or items, when on the Path of Virtue?',
+    default: 'Which ships should I launch to get these legendary artifacts on the Path of Virtue?',
   },
 });
 
@@ -117,8 +116,8 @@ function searchAvailableArtifacts(query: string) {
   return searchLegendaryArtifacts(query).filter(artifact => !selectedIdSet.value.has(artifact.id));
 }
 
-// Set while a chip is being swapped out. Replacing in place avoids passing
-// through an empty selection, which would navigate away.
+// The artifact being swapped out. It is replaced in one step, because removing it first could leave the selection
+// empty, and the explorer closes its planner then.
 const replacingId = ref<string | null>(null);
 const replacingArtifact = computed(() =>
   replacingId.value === null ? null : (artifactIdToArtifact.get(replacingId.value) ?? null)
@@ -135,8 +134,7 @@ function cancelReplace() {
   replacingId.value = null;
 }
 
-// Browser Back can replace modelValue out from under us, dropping the chip
-// being replaced.
+// The host can change `modelValue` meanwhile, dropping the artifact being replaced.
 watch(
   () => replacingId.value !== null && !props.modelValue.includes(replacingId.value),
   stale => {
@@ -171,8 +169,7 @@ function remove(id: string) {
 }
 
 const warningDismissed = ref(false);
-// Re-arm only when the count crosses up past the threshold, so a dismissal
-// survives further edits within the same regime.
+// A dismissed warning returns only when the count rises to 3 again from below.
 watch(
   () => props.modelValue.length,
   (newLength, oldLength) => {

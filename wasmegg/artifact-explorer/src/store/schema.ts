@@ -1,5 +1,5 @@
-// Persisted config shapes, defaults, and the type guards that validate localStorage values.
-// Free of side effects at import time, so it can be unit tested under node.
+// Persisted config shapes, their defaults, and the type guards for values read from localStorage.
+// Importing this has no side effects, so it can be unit tested under node.
 
 import { virtueShipGemCosts, ei } from 'lib';
 import { isEffortLevel, type EffortLevel } from 'lib/mission-optimizer/effort';
@@ -11,8 +11,7 @@ import {
 
 type Spaceship = ei.MissionInfo.Spaceship;
 
-// Per-field flags: true means use the manual config value instead of the
-// value from player data.
+// Per-field flags: true means use the manual value instead of the save's.
 export interface OverrideFlags {
   craftingLevel: boolean;
   previousCrafts: boolean;
@@ -51,8 +50,7 @@ export function isOverrideFlags(x: unknown): x is OverrideFlags {
   );
 }
 
-// Manual values that aren't part of ShipsConfig, persisted alongside config
-// and overrides.
+// Manual values that are not part of ShipsConfig.
 export interface ExtrasConfig {
   craftingLevel: number;
   previousCrafts: number;
@@ -73,30 +71,24 @@ export function isExtrasConfig(x: unknown): x is ExtrasConfig {
   );
 }
 
-export const DEFAULT_WAIT_TIME_DAYS = '30';
+const DEFAULT_WAIT_TIME_DAYS = '30';
 
-// Golden egg budget used when no save has been loaded to seed one from. Only
-// ever seen by a player planning without player data, since `setPlayerData`
-// overwrites it with the real balance while the cap is off.
-export const DEFAULT_MAX_GOLDEN_EGG_COST = 1e7;
+// The crafting cap until a save is loaded. `setPlayerData` replaces it with the player's balance while the cap is off.
+const DEFAULT_MAX_GOLDEN_EGG_COST = 1e7;
 
 export interface MissionFilters extends ScheduleSettings {
   effort: EffortLevel;
-  // Gems every launch of the plan may cost together, at the prices ships have on the Egg of Humility. Saved filters
-  // from before this was a total carry `maxGemCost`, the most one ship could cost. No total follows from that, so it
-  // is not read and the budget starts off.
+  // Gems all launches of the plan may cost together, at the prices ships have on the Egg of Humility. A stored
+  // `maxGemCost` is ignored: it is a price limit per ship, from which no total follows.
   gemBudgetEnabled: boolean;
   gemBudget: number;
-  // Golden eggs the plan's crafts may cost in total. Off by default; while off
-  // the value tracks the loaded save's balance.
+  // Golden eggs the plan's crafts may cost in total. While off, loading a save sets the amount to its balance.
   maxGoldenEggCostEnabled: boolean;
   maxGoldenEggCost: number;
-  // Time budget, stored as typed (e.g. '30', '12d12h') and parsed at use.
+  // The time budget as typed ('30', '12d12h'), parsed at use.
   waitTimeDays: string;
-  // Budget the plan against the fuel sitting in the tank right now, egg by egg,
-  // instead of against what the tank could hold. Needs a save to mean anything, so
-  // `effectiveFuelByEggCapacity` ignores it when there is none. Leaving it on across
-  // a reload without player data degrades to the tank-capacity budget by itself.
+  // Budget against the fuel in the tank now, egg by egg, instead of the tank's capacity. Has no effect without a save
+  // to read the tank from (`effectiveFuelByEggCapacity`).
   fuelFromTankContents: boolean;
 }
 
@@ -118,8 +110,8 @@ export function isMissionFilters(x: unknown): x is MissionFilters {
   const m = x as MissionFilters;
   return (
     (m.effort === undefined || isEffortLevel(m.effort)) &&
-    // Finite and non-negative, not merely numbers: `normalizeProblem` throws on any other capacity (there is no
-    // "no cap" reading of one), so values that fail this are rejected here.
+    // Budgets must be finite and non-negative: `normalizeProblem` throws on any other crafting cap and reads any other
+    // gem budget as 0.
     (m.gemBudgetEnabled === undefined || typeof m.gemBudgetEnabled === 'boolean') &&
     (m.gemBudget === undefined || (Number.isFinite(m.gemBudget) && m.gemBudget >= 0)) &&
     (m.maxGoldenEggCost === undefined || (Number.isFinite(m.maxGoldenEggCost) && m.maxGoldenEggCost >= 0)) &&

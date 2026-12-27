@@ -1,14 +1,13 @@
 <template>
   <div class="space-y-1 text-sm">
     <p v-if="overProvisioned" class="text-xs text-amber-700">
-      Ignores earlier visits' drops and crafts; may over-provision.
+      Drops and crafts from earlier Humility visits are not counted, so this may ask for more than you still need.
     </p>
 
     <div v-if="multi" class="text-lg font-semibold text-green-700">
       <span v-tippy="jointTooltip" class="cursor-help border-b border-dotted border-green-400/60">
-        Joint chance of getting all {{ rows.length }} artifacts
-      </span>
-      : {{ formatProbabilityForDisplay(solution.jointProbability) }}
+        Joint chance of all {{ rows.length }} legendaries</span
+      >: {{ formatProbabilityForDisplay(solution.jointProbability) }}
     </div>
 
     <div
@@ -22,18 +21,17 @@
       </div>
       <div :class="multi ? 'text-sm text-green-700 pl-3' : 'text-lg font-semibold text-green-700'">
         <span v-tippy="chanceTooltip" class="cursor-help border-b border-dotted border-green-400/60">
-          Chance of a legendary
-        </span>
-        : {{ formatProbabilityForDisplay(row.perTarget.bestProbability)
+          Chance of a legendary</span
+        >: {{ formatProbabilityForDisplay(row.perTarget.bestProbability)
         }}<sup v-if="row.dropDataIsSparse" v-tippy="sparseTooltip" class="text-gray-500 cursor-help ml-0.5">?</sup>
       </div>
       <div class="text-sm text-green-700" :class="multi ? 'pl-6' : 'pl-3'">
-        <span v-tippy="craftTooltip" class="cursor-help border-b border-dotted border-green-400/60">Crafting</span>
-        : {{ formatProbabilityForDisplay(row.perTarget.craftProbability) }}
+        <span v-tippy="craftTooltip" class="cursor-help border-b border-dotted border-green-400/60">Crafting</span>:
+        {{ formatProbabilityForDisplay(row.perTarget.craftProbability) }}
       </div>
       <div class="text-sm text-green-700" :class="multi ? 'pl-6' : 'pl-3'">
-        <span v-tippy="dropTooltip" class="cursor-help border-b border-dotted border-green-400/60">Direct drops</span>
-        : {{ formatProbabilityForDisplay(row.perTarget.dropProbability)
+        <span v-tippy="dropTooltip" class="cursor-help border-b border-dotted border-green-400/60">Direct drops</span>:
+        {{ formatProbabilityForDisplay(row.perTarget.dropProbability)
         }}<sup v-if="row.dropDataIsSparse" v-tippy="sparseTooltip" class="text-gray-500 cursor-help ml-0.5">?</sup>
       </div>
       <div class="text-gray-600" :class="multi ? 'pl-3' : ''">
@@ -41,7 +39,7 @@
       </div>
     </div>
 
-    <div class="text-gray-600 pt-1">Fuel used: <scaled-value :value="solution.fuelUsed" /> Eggs</div>
+    <div class="text-gray-600 pt-1">Fuel used: <scaled-value :value="solution.fuelUsed" /> eggs</div>
 
     <ul>
       <li v-for="[egg, qty] of solution.fuelByEgg.entries()" :key="'egg-' + egg" class="text-gray-600">
@@ -55,15 +53,15 @@
         class="cursor-help border-b border-dotted"
         :class="unaffordable ? 'border-red-400/60' : 'border-gray-400/60'"
         >Crafting cost</span
-      >
-      : <scaled-value :value="planCost.total" />
+      >: <scaled-value :value="planCost.total" />
       <base-icon icon-rel-path="egginc-extras/icon_golden_egg.png" :size="64" class="inline-block -ml-0.5 h-4 w-4" />
-      <span v-if="unaffordable" class="font-medium">— more than you have</span>
+      <span v-if="unaffordable" class="font-medium">(more than you have)</span>
     </div>
-    <div class="text-gray-600">Ships in flight: {{ formatDuration(solution.runningTimeSeconds, true) }}</div>
+    <div class="text-gray-600">Flight time (busiest slot): {{ formatDuration(solution.runningTimeSeconds, true) }}</div>
     <div v-if="idleTimeSeconds > 0" class="text-gray-600">
-      <span v-tippy="idleTooltip" class="cursor-help border-b border-dotted border-gray-400/60">Idle</span>
-      : {{ formatDuration(idleTimeSeconds, true) }}
+      <span v-tippy="idleTooltip" class="cursor-help border-b border-dotted border-gray-400/60"
+        >Idle time (busiest slot)</span
+      >: {{ formatDuration(idleTimeSeconds, true) }}
     </div>
     <optimizer-launch-plan v-if="showLaunchPlan" :solution="solution" />
 
@@ -104,18 +102,16 @@ export default defineComponent({
     solution: { type: Object as PropType<OptimizerSolution>, required: true },
     maxWaitTimeSeconds: { type: Number, required: true },
     hasInventory: { type: Boolean, required: true },
-    // The player's spendable golden eggs, or null with no save loaded — in which case there is no balance to
-    // measure the bill against and the cost is never marked.
+    // The player's spendable golden eggs. Null with no save loaded: the cost is then never marked unaffordable.
     goldenEggBalance: { type: Number as PropType<number | null>, default: null },
     targets: { type: Array as PropType<TargetView[]>, required: true },
     planCost: { type: Object as PropType<PlanCost>, required: true },
     overProvisioned: { type: Boolean, default: false },
-    // Off where the host shows the launch plan itself, above the card, so it is not shown twice.
+    // Off where the host shows the launch plan outside the card.
     showLaunchPlan: { type: Boolean, default: true },
   },
   setup(props) {
-    // One row per target for any count. `targets` can be empty, in which case the solution's own top-level
-    // fields (which mirror `perTarget[0]`) stand in for the single row.
+    // One row per target. With no targets, the solution's top-level fields fill a single row.
     const rows = computed<TargetView[]>(() =>
       props.targets.length > 0
         ? props.targets
@@ -141,31 +137,29 @@ export default defineComponent({
     );
     const multi = computed(() => rows.value.length > 1);
     const sparseTooltip =
-      'Drop data is sparse: no mission has 5+ recorded legendary observations of this artifact. The displayed rate may be off by several multiples.';
+      'Drop data is sparse: no mission has 5 or more recorded legendary drops of this artifact. Its drop chance may be counted as 0 or be off by several multiples.';
     const chanceTooltip =
-      'Probability of at least one legendary copy of this artifact from this ship set, via crafting or a direct drop.';
-    const jointTooltip = 'The probability of ending up with at least one legendary of every selected artifact.';
+      'Chance that this ship set gets you at least one legendary of this artifact, by crafting or as a direct drop.';
+    const jointTooltip = 'Chance of getting at least one legendary of every selected artifact.';
     const craftTooltip =
-      'Probability of crafting at least one legendary from the gathered ingredients and everything already in inventory.';
-    const dropTooltip = 'Probability of at least one legendary dropping directly from the missions.';
-    const craftingCostTooltip = 'Total golden eggs for all crafts at your current prices.';
-    const sleeping = computed(() => (props.solution.sleepSeconds ?? 0) > 0);
+      'Chance of crafting at least one legendary from what the missions bring home and what is already in your inventory.';
+    const dropTooltip = 'Chance of at least one legendary dropping directly from the missions.';
+    const craftingCostTooltip = 'Golden eggs for all the crafts in the plan, at your current crafting prices.';
     const idleTooltip = computed(() =>
-      sleeping.value
-        ? 'Time with no ships in flight, including launch gaps, the rest of a night after a ship has landed, and unused budget.'
-        : 'Time with no ships in flight, including launch gaps and unused budget.'
+      (props.solution.sleepSeconds ?? 0) > 0
+        ? 'The part of the time budget when the busiest slot has no ship in flight: gaps between launches, the rest of a night after a ship lands, and unused time.'
+        : 'The part of the time budget when the busiest slot has no ship in flight: gaps between launches and unused time.'
     );
-    const oom = (value: number) => formatEIValue(value, { trim: true });
+    const inGameUnits = (value: number) => formatEIValue(value, { trim: true });
     const unaffordable = computed(
       () => props.goldenEggBalance !== null && props.planCost.total > props.goldenEggBalance
     );
     const unaffordableTooltip = computed(() =>
       props.goldenEggBalance === null
         ? ''
-        : `This plan's crafts cost ${oom(props.planCost.total)} golden eggs, ` +
-          `${oom(props.planCost.total - props.goldenEggBalance)} more than your balance of ` +
-          `${oom(props.goldenEggBalance)}. Cap it under Constraints to make the planner ` +
-          `stay inside what you can spend.`
+        : `The plan's crafts cost ${inGameUnits(props.planCost.total)} golden eggs, ` +
+          `${inGameUnits(props.planCost.total - props.goldenEggBalance)} more than your balance of ` +
+          `${inGameUnits(props.goldenEggBalance)}. Limit the crafting cost to plan within your balance.`
     );
     const idleTimeSeconds = computed(() =>
       Math.max(0, Math.round(props.maxWaitTimeSeconds) - props.solution.runningTimeSeconds)

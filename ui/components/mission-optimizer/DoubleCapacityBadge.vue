@@ -1,6 +1,6 @@
 <template>
   <span
-    v-tippy="'Double capacity: launched inside the 2× mission capacity event, so it brings home twice the loot.'"
+    v-tippy="'Missions with this badge launch during the 2× mission capacity event and bring home twice the loot.'"
     class="inline-flex h-4 w-6 rounded-full bg-fuchsia-500 flex-shrink-0 cursor-help"
   >
     <img class="h-4 w-full object-contain" :src="iconURL(MISSION_CAPACITY_EVENT_ICON, 64)" alt="2× capacity" />
@@ -12,9 +12,8 @@ import { defineComponent } from 'vue';
 
 import { iconURL } from 'lib';
 
-// The asset and the fuchsia are duplicated from the event calendar's (`wasmegg/events`) `mission-capacity`
-// entry, which exposes them only through an `EventType` keyed by calendar entry. If the calendar recolours
-// the event, match it here.
+// This icon and the badge's fuchsia match the `mission-capacity` entry of the event calendar
+// (`wasmegg/events/src/events.ts`). Change them together.
 const MISSION_CAPACITY_EVENT_ICON = 'egginc/icon_afx_chest_2.png';
 
 export default defineComponent({

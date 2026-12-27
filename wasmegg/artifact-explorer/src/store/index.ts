@@ -31,7 +31,7 @@ import {
   OverrideFlags,
 } from './schema';
 import { formatBudgetValue, normalizeBudgetInput, parseBudgetInput } from '@/store/budget-input';
-import { isEffortLevel, type EffortLevel } from 'lib/mission-optimizer/effort';
+import type { EffortLevel } from 'lib/mission-optimizer/effort';
 import { clampTankLevel } from 'lib/mission-optimizer/fueling';
 import { readPlayerData } from 'lib/mission-optimizer/player-data';
 import {
@@ -42,14 +42,16 @@ import {
 } from 'lib/mission-optimizer/schedule-settings';
 export type { ExtrasConfig, MissionFilters, OverrideFlags } from './schema';
 
-export const CONFIG_LOCALSTORAGE_KEY = 'config';
-export const OVERRIDES_LOCALSTORAGE_KEY = 'overrides';
-export const EXTRAS_LOCALSTORAGE_KEY = 'extras';
-export const MISSION_FILTERS_LOCALSTORAGE_KEY = 'mission_filters';
-// EID whose save the manual (override) values were last seeded from.
-export const SEEDED_EID_LOCALSTORAGE_KEY = 'seeded_eid';
+const CONFIG_LOCALSTORAGE_KEY = 'config';
+const OVERRIDES_LOCALSTORAGE_KEY = 'overrides';
+const EXTRAS_LOCALSTORAGE_KEY = 'extras';
+const MISSION_FILTERS_LOCALSTORAGE_KEY = 'mission_filters';
+// The player id whose save the manual values were last seeded from.
+const SEEDED_EID_LOCALSTORAGE_KEY = 'seeded_eid';
 
-// config is persisted through a watch in App.vue.
+const MAX_TANK_LEVEL = fuelTankSizes.length - 1;
+
+// Watches in App.vue persist `config`, `overrides`, `extras` and `missionFilters`.
 export const config = ref(loadConfig());
 export const configModalOpen = ref(false);
 
@@ -133,18 +135,16 @@ export const playerShipsConfig = ref<ShipsConfig | null>(null);
 export const playerInventory = shallowRef<Inventory | null>(null);
 export const playerTotalCraftingXp = ref<number | null>(null);
 export const playerTankLevel = ref<number | null>(null);
-// What is stocked in the virtue tank right now, per egg. Null when the save carries no
-// readable tank, which is what makes the per-egg budget mode unavailable rather than
-// silently budgeting against four zeroes.
+// The fuel in the virtue tank now, per egg. Null when the save has no readable tank: there is then no per-egg budget.
 export const playerTankFuels = shallowRef<Map<ei.Egg, number> | null>(null);
-// Golden eggs the player can actually spend: lifetime earned less lifetime spent.
+// Spendable golden eggs: lifetime earned less lifetime spent.
 export const playerGoldenEggs = ref<number | null>(null);
 
 // Set by ArtifactMissionOptimizer; read by the settings UI.
 export const currentOptimizerArtifactIds = ref<string[]>([]);
 
-// What the tank selector is aimed at. Module state rather than a ref in Main.vue because `/tank/:ids`
-// is read into it and then replaced away, which remounts the view that read it.
+// The artifact ids the optimizer plans for. Not a ref in Main.vue: opening a `/tank/:ids` link reads the ids and then
+// redirects to `/`, which remounts that view.
 export const tankTargets = ref<string[]>([]);
 
 export const playerCraftingLevel = computed<number | null>(() => {
@@ -164,7 +164,7 @@ export const playerPreviousCraftsByArtifact = computed<Map<string, number>>(() =
   return counts;
 });
 
-// The first target's count, used to seed the manual value.
+// The first target's count, which seeds the manual value.
 export const playerPreviousCrafts = computed<number | null>(() => {
   const id = currentOptimizerArtifactIds.value[0];
   if (id === undefined) return null;
@@ -177,7 +177,7 @@ export const effectiveCraftingLevel = computed<number>(() => {
   return overrides.value.craftingLevel ? extras.value.craftingLevel : player;
 });
 
-// undefined means every target uses its own crafted count from the save.
+// Undefined: every target uses its own crafted count from the save.
 export const effectivePreviousCraftsOverride = computed<number | undefined>(() => {
   if (!playerInventory.value) return extras.value.previousCrafts;
   return overrides.value.previousCrafts ? extras.value.previousCrafts : undefined;
@@ -188,7 +188,7 @@ export const effectiveTankLevel = computed<number>(() => {
   return clampTankLevel(player === null || overrides.value.tankLevel ? extras.value.tankLevel : player);
 });
 
-// The pooled capacity the optimizer budgets against.
+// The fuel budget when it is not per egg.
 export const effectiveFuelTankCapacity = computed<number>(() => fuelTankSizes[effectiveTankLevel.value]);
 
 export const effectiveConfig = computed<ShipsConfig>(() => {
@@ -236,14 +236,13 @@ function seedOverrideValuesFromPlayerData(): void {
 
 export function setPlayerData(backup: ei.IBackup): void {
   const data = readPlayerData(backup);
-  // A partial save cannot replace the previous player's data, and leaving that data in place would pair it
-  // with the new player's id. Drop it instead.
+  // Keeping the previous player's data would show it under the new player's id.
   if (!data) {
     clearPlayerData();
     return;
   }
 
-  // targets and showNodata aren't in the backup; keep the user's settings
+  // `targets` and `showNodata` are not in the backup, so the user's settings stay.
   playerShipsConfig.value = {
     ...data.shipsConfig,
     targets: config.value.targets,
@@ -255,8 +254,8 @@ export function setPlayerData(backup: ei.IBackup): void {
   playerTankFuels.value = data.tankFuels;
   playerGoldenEggs.value = data.goldenEggs;
 
-  // The cap tracks the save's balance for as long as it is off, so ticking it on means "what I can
-  // afford right now". Once on the value is the user's, and reloading a save leaves it be.
+  // While the cap is off each load sets it to the balance, so switching it on starts from what the player can spend.
+  // Once it is on, a load leaves it alone.
   if (!missionFilters.value.maxGoldenEggCostEnabled) {
     craftingDraft.value = null;
     missionFilters.value.maxGoldenEggCost = data.goldenEggs;
@@ -278,7 +277,7 @@ export function clearPlayerData(): void {
   playerGoldenEggs.value = null;
 }
 
-export function loadConfig(): ShipsConfig {
+function loadConfig(): ShipsConfig {
   const str = getLocalStorage(CONFIG_LOCALSTORAGE_KEY);
   if (!str) {
     return perfectShipsConfig;
@@ -328,7 +327,7 @@ export function closePlayerOverridesModal(): void {
   playerOverridesModalOpen.value = false;
 }
 
-export function loadOverrides(): OverrideFlags {
+function loadOverrides(): OverrideFlags {
   const str = getLocalStorage(OVERRIDES_LOCALSTORAGE_KEY);
   if (!str) return newOverrides();
   try {
@@ -351,19 +350,19 @@ export function persistOverrides(): void {
 
 export function loadExtras(): ExtrasConfig {
   const str = getLocalStorage(EXTRAS_LOCALSTORAGE_KEY);
-  if (!str) return newExtras(fuelTankSizes.length - 1);
+  if (!str) return newExtras(MAX_TANK_LEVEL);
   try {
     const parsed: unknown = JSON.parse(str);
     if (isExtrasConfig(parsed)) {
       return {
         ...parsed,
-        tankLevel: clampTankLevel(parsed.tankLevel ?? fuelTankSizes.length - 1),
+        tankLevel: clampTankLevel(parsed.tankLevel ?? MAX_TANK_LEVEL),
       };
     }
   } catch (err) {
     console.warn(`error parsing extras: ${err}`);
   }
-  return newExtras(fuelTankSizes.length - 1);
+  return newExtras(MAX_TANK_LEVEL);
 }
 
 export function persistExtras(): void {
@@ -372,11 +371,9 @@ export function persistExtras(): void {
 
 export const missionFilters = ref<MissionFilters>(loadMissionFilters());
 
-// The per-egg budget the optimizer should use, or null to budget against tank capacity.
-// The single gate for the whole feature: the mode needs both the flag and a save with a
-// readable tank, so a flag persisted from an earlier session with no save loaded now
-// falls back on its own. `playerTankFuels` is a shallowRef, so the Map posted to the optimizer
-// worker is a plain Map that structured clone can read.
+// The per-egg fuel budget, or null to budget against the tank's capacity. It needs the setting and a save with a
+// readable tank, so a stored setting has no effect until a save is loaded. The Map is posted to the worker and has to
+// be a plain one for structured clone, which is why `playerTankFuels` is a shallowRef.
 export const effectiveFuelByEggCapacity = computed<Map<ei.Egg, number> | null>(() => {
   if (!missionFilters.value.fuelFromTankContents) return null;
   return playerTankFuels.value;
@@ -391,18 +388,18 @@ export function setEffort(level: EffortLevel): void {
 }
 
 export function setMaxGoldenEggCostEnabled(enabled: boolean): void {
-  // A draft outliving "off" would come back on tick in place of the balance the field now tracks,
-  // and only until the next reload drops it.
+  // A draft kept while the cap is off would replace the stored cap when it is switched on again.
   if (!enabled) craftingDraft.value = null;
   missionFilters.value.maxGoldenEggCostEnabled = enabled;
 }
 
 export const effectiveWaitTimeSeconds = computed<number>(() => parseDurationDays(missionFilters.value.waitTimeDays));
 
-// 'custom' caps every launch together at the typed total; 'unlimited' leaves the budget out.
+// 'custom' caps what all launches cost together. 'unlimited' sends no budget.
 export type GemCostMode = 'custom' | 'unlimited';
 
-// Drafts live outside numeric persisted filters so invalid text cannot silently reuse a cap.
+// Each budget field's text as typed, or null when the field shows the stored number. While the text does not parse the
+// budget is NaN, which blocks the solve instead of reusing the last valid number.
 const gemDraft = ref<string | null>(null);
 const craftingDraft = ref<string | null>(null);
 export const gemCostMode = computed<GemCostMode>(() =>
@@ -426,15 +423,15 @@ export function setCraftingCostInput(raw: string): void {
   if (Number.isFinite(value)) missionFilters.value.maxGoldenEggCost = value;
   craftingDraft.value = raw;
 }
-// Blur normalization rewrites only what was typed. With no draft the field shows the stored cap
-// rounded for display, and writing that back would replace the cap with its rounding.
+// On blur, only typed text is normalized. With no draft the field shows the stored cap rounded, and writing that back
+// would round the cap.
 export function normalizeGemCostDraft(): void {
   if (gemDraft.value !== null) setGemCostInput(normalizeBudgetInput(gemDraft.value));
 }
 export function normalizeCraftingCostDraft(): void {
   if (craftingDraft.value !== null) setCraftingCostInput(normalizeBudgetInput(craftingDraft.value));
 }
-// A field shows four significant figures; a cap nobody has typed over is still enforced to the digit.
+// With no draft the stored cap applies exactly, although its field shows only three decimals.
 export const effectiveGemBudget = computed<number | undefined>(() => {
   if (gemCostMode.value !== 'custom') return undefined;
   return gemDraft.value === null ? missionFilters.value.gemBudget : parseBudgetInput(gemDraft.value);
@@ -451,8 +448,7 @@ export const craftingCostInvalid = computed(
 );
 export const costBudgetsValid = computed(() => !gemCostInvalid.value && !craftingCostInvalid.value);
 
-// Non-finite is dropped rather than clamped: `Math.max(0, NaN)` is NaN, and a NaN or Infinity capacity
-// is not a usable cap (`normalizeProblem` throws on it), so the setter keeps the previous value.
+// A non-finite cost is ignored, because `normalizeProblem` throws on such a cap.
 export function setMaxGoldenEggCost(cost: number): void {
   if (!Number.isFinite(cost)) return;
   craftingDraft.value = null;
@@ -467,8 +463,7 @@ export function setScheduleSettings(settings: ScheduleSettings): void {
   missionFilters.value = { ...missionFilters.value, ...normalizeScheduleSettings(settings) };
 }
 
-// Sleep and the 2x capacity event as the solve is asked them, or null while the event's "time left" is not a
-// duration.
+// The sleep and 2x capacity event arguments of the solve. Null while the event's time left is not a duration.
 export const effectiveScheduleArgs = computed<ScheduleArgs | null>(() => scheduleArgsOf(missionFilters.value));
 export const scheduleInvalid = computed(() => effectiveScheduleArgs.value === null);
 
@@ -480,7 +475,7 @@ export function loadMissionFilters(): MissionFilters {
     if (isMissionFilters(parsed)) {
       const defaults = newMissionFilters();
       return {
-        effort: isEffortLevel(parsed.effort) ? parsed.effort : defaults.effort,
+        effort: parsed.effort ?? defaults.effort,
         gemBudgetEnabled: parsed.gemBudgetEnabled ?? defaults.gemBudgetEnabled,
         gemBudget: parsed.gemBudget ?? defaults.gemBudget,
         maxGoldenEggCostEnabled: parsed.maxGoldenEggCostEnabled ?? defaults.maxGoldenEggCostEnabled,

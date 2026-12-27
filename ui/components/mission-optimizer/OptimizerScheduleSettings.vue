@@ -16,7 +16,7 @@
           :disabled="!modelValue.sleepEnabled"
           :value="modelValue.sleepHours"
           :class="inputClass"
-          @change="onSleepHoursChange"
+          @change="onHoursChange('sleepHours', $event)"
         />
         <span :class="unitClass">h/day</span>
       </div>
@@ -34,7 +34,7 @@
             step="0.5"
             :value="modelValue.hoursSinceWake"
             :class="inputClass"
-            @change="onSinceWakeChange"
+            @change="onHoursChange('hoursSinceWake', $event)"
           />
           <span :class="unitClass">h</span>
         </div>
@@ -67,7 +67,7 @@
         <span :class="unitClass">left</span>
       </div>
       <p v-if="eventRejected" :class="[hintClass, 'text-red-600']">
-        Enter the time left as a positive duration (e.g. 48h, 3h30m).
+        Enter the time left as a positive duration, such as 48h or 3h30m.
       </p>
       <p v-else-if="modelValue.doubleCapacityEnabled" :class="hintClass" class="text-gray-400">{{ eventHint }}</p>
     </div>
@@ -85,7 +85,6 @@ import { computed, defineComponent, PropType } from 'vue';
 
 import { formatDuration } from 'lib';
 import {
-  clampHoursSinceWake,
   eventWindowInput,
   MAX_HOURS_SINCE_WAKE,
   MAX_SLEEP_HOURS,
@@ -100,16 +99,15 @@ import {
 } from 'lib/mission-optimizer/schedule-settings';
 import DoubleCapacityBadge from './DoubleCapacityBadge.vue';
 
-// Sleep and the 2x capacity event, the two settings that say when the player can launch and what a launch
-// brings home. Both apps' planners show this one control, so the two read the same fields the same way; the
-// rules themselves (range, default, what a typed "time left" means) are `schedule-settings.ts`'s.
 let instances = 0;
 
+// Sleep and the 2x capacity event, as both apps' planners ask for them. Ranges, defaults and the wording of the
+// timing note come from `schedule-settings.ts`.
 export default defineComponent({
   components: { DoubleCapacityBadge },
   props: {
     modelValue: { type: Object as PropType<ScheduleSettings>, required: true },
-    // The ascension planner's panel sets its controls a size smaller than the explorer's sidebar.
+    // Smaller controls, for the ascension planner's panel.
     compact: { type: Boolean, default: false },
   },
   emits: {
@@ -122,40 +120,21 @@ export default defineComponent({
       emit('update:modelValue', normalizeScheduleSettings({ ...props.modelValue, ...patch }));
     }
 
-    // Switching sleep on with no hours kept starts at a usual night's; off, the hours stay as they were.
     function onSleepToggle(event: Event) {
       emit('update:modelValue', withSleepEnabled(props.modelValue, (event.target as HTMLInputElement).checked));
     }
 
-    // Committed on change rather than on every keystroke, so typing "10" does not solve for one hour of sleep
-    // on the way. The field is rewritten from what was kept, because a clamped value that equals the old one
-    // would otherwise leave what was typed on screen. While sleep is on, a number below the step is held at it
-    // rather than read as off: switching sleep off is the checkbox's.
-    function onSleepHoursChange(event: Event) {
+    // Runs on change, not on input, so typing "10" does not solve for 1 hour on the way. The field is rewritten
+    // here because a value clamped back to the old one causes no re-render. An empty field reads as 0.
+    function onHoursChange(field: 'sleepHours' | 'hoursSinceWake', event: Event) {
       const input = event.target as HTMLInputElement;
-      const next = normalizeScheduleSettings({
-        ...props.modelValue,
-        sleepHours: input.value.trim() === '' ? 0 : Number(input.value),
-      });
-      input.value = String(next.sleepHours);
+      const next = normalizeScheduleSettings({ ...props.modelValue, [field]: Number(input.value) });
+      input.value = String(next[field]);
       emit('update:modelValue', next);
     }
 
-    // Held to what the sleep it is typed against allows. A value kept from before the sleep hours changed is left
-    // alone until it is typed over, and the solver reads it against the sleep it is handed.
-    function onSinceWakeChange(event: Event) {
-      const input = event.target as HTMLInputElement;
-      const typed = input.value.trim() === '' ? 0 : Number(input.value);
-      const next = normalizeScheduleSettings({
-        ...props.modelValue,
-        hoursSinceWake: clampHoursSinceWake(typed),
-      });
-      input.value = String(next.hoursSinceWake);
-      emit('update:modelValue', next);
-    }
-
-    // A valid entry is rewritten to its tidy spelling (and an over-long one to the cap); anything else is kept
-    // as typed for the hint below to flag.
+    // A valid entry is reformatted, and one over the event's 48 hours becomes 48h. An invalid entry stays as typed
+    // and is flagged below the field.
     function onRemainingChange(event: Event) {
       const input = event.target as HTMLInputElement;
       const typed = input.value.trim();
@@ -164,7 +143,6 @@ export default defineComponent({
       update({ doubleCapacityRemaining: remaining });
     }
 
-    // What the sleep and the event say themselves is in the tooltips; this is what they do not.
     const sleepHint = 'Effort sets how often you launch while awake.';
 
     const eventWindow = computed(() => eventWindowInput(props.modelValue.doubleCapacityRemaining));
@@ -172,15 +150,12 @@ export default defineComponent({
     const eventHint = computed(() => {
       const left = formatDuration(eventWindow.value.seconds, true, { max: 'h' });
       return eventWindow.value.truncated
-        ? `An event runs ${left} at most, so that is all the plan counts on.`
+        ? `An event lasts at most ${left}, so the plan counts on ${left}.`
         : `Plans around ${left}. A bare number is hours.`;
     });
     const eventTooltip =
-      'The event counts down from now. Missions launched inside it bring home double what they otherwise would.';
+      'Missions launched during the event bring home twice the loot. Enter the time it has left right now.';
 
-    // Both settings are clocks, and the plan has to start somewhere on them. "Now" is the only moment the
-    // planner can know, and with sleep on it also has to say where in the day that is. The wording, and the
-    // explanation the note opens, are `schedule-settings.ts`'s, so the timeline's footnote says the same.
     const timing = computed<Timing>(() => ({
       sleepHours: props.modelValue.sleepEnabled ? props.modelValue.sleepHours : 0,
       hoursSinceWake: props.modelValue.hoursSinceWake,
@@ -211,8 +186,7 @@ export default defineComponent({
       MAX_HOURS_SINCE_WAKE,
       update,
       onSleepToggle,
-      onSinceWakeChange,
-      onSleepHoursChange,
+      onHoursChange,
       onRemainingChange,
       sleepHint,
       eventRejected,

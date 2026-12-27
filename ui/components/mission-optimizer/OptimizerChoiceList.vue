@@ -6,7 +6,7 @@
         :class="line.overnight ? 'bg-indigo-500' : 'bg-green-500'"
       ></span>
       <span class="flex-shrink-0 tabular-nums">{{ line.numShipsLaunched }}×</span>
-      <!-- At phone width the name wraps inside itself, and the badge goes under it. -->
+      <!-- At phone width the name wraps and the badge drops under it. -->
       <span class="min-w-0 flex-1 flex flex-wrap items-center gap-x-1">
         <mission-name class="min-w-0" :mission="line.ship" :target="line.targetAfxId" :no-link="true" />
         <double-capacity-badge v-if="line.doubled" />

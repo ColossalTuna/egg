@@ -129,13 +129,10 @@
                   class="focus:ring-green-500 h-3.5 w-3.5 text-green-600 border-gray-300 rounded"
                   @change="toggleAllShips"
                 />
-                <label for="ship_visibility_all" class="text-sm text-gray-600 cursor-pointer">
-                  Show/Hide All Ships
-                </label>
+                <label for="ship_visibility_all" class="text-sm text-gray-600 cursor-pointer"> Toggle all ships </label>
               </div>
             </div>
             <div>
-              <!-- Display targets with insufficient data -->
               <div class="flex items-center space-x-0.5">
                 <input
                   :id="`show_nodata`"
@@ -144,7 +141,7 @@
                   type="checkbox"
                   class="focus:ring-green-500 h-4 w-4 text-green-600 border-gray-300 rounded"
                 />&nbsp;
-                <label class="text-sm text-gray-600"> Show Targets with No data </label>
+                <label class="text-sm text-gray-600"> Show targets with insufficient data </label>
               </div>
             </div>
             <!-- Target Selection for Artifact Page -->

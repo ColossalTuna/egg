@@ -6,7 +6,7 @@
       <div class="flex items-center gap-1.5 text-xs">
         <span class="h-2 w-2 rounded-full flex-shrink-0" :class="hasPlayerData ? 'bg-green-500' : 'bg-gray-300'"></span>
         <span :class="hasPlayerData ? 'text-gray-600' : 'text-gray-400'">
-          {{ hasPlayerData ? 'Save data loaded' : 'No save loaded — using manual settings' }}
+          {{ hasPlayerData ? 'Save loaded' : 'No save loaded. Using manual settings.' }}
         </span>
       </div>
     </section>
@@ -27,9 +27,9 @@
             @blur="onWaitTimeBlur"
           />
           <p v-if="timeBudgetInvalid" class="mt-1 text-xs text-red-500">
-            Enter a positive duration (e.g. 30, 12d12h, 10h5m)
+            Enter a positive duration, such as 30 (days), 12d12h or 10h5m.
           </p>
-          <p v-else class="mt-1 text-xs text-gray-400">Maximum time you're willing to spend launching missions</p>
+          <p v-else class="mt-1 text-xs text-gray-400">The longest the plan may take. A bare number is days.</p>
         </div>
 
         <div>
@@ -42,7 +42,7 @@
             :aria-valuemin="0"
             :aria-valuemax="EFFORT_LEVELS.length - 1"
             :aria-valuenow="effortIndex"
-            :aria-valuetext="effortMeta[missionFilters.effort].label"
+            :aria-valuetext="EFFORT_META[missionFilters.effort].label"
             class="relative mt-2 h-6 cursor-pointer select-none touch-none focus:outline-none"
             @pointerdown="onTrackPointerDown"
             @pointermove="onTrackPointerMove"
@@ -75,10 +75,10 @@
               v-for="lvl in EFFORT_LEVELS"
               :key="'lbl-' + lvl"
               :class="lvl === missionFilters.effort ? 'text-sm font-bold text-gray-900' : 'text-[11px] text-gray-400'"
-              >{{ effortMeta[lvl].short }}</span
+              >{{ EFFORT_META[lvl].short }}</span
             >
           </div>
-          <p class="mt-1 text-xs text-gray-400">{{ effortMeta[missionFilters.effort].hint }}</p>
+          <p class="mt-1 text-xs text-gray-400">{{ EFFORT_META[missionFilters.effort].hint }}</p>
         </div>
 
         <optimizer-schedule-settings :model-value="missionFilters" @update:model-value="setScheduleSettings" />
@@ -106,9 +106,9 @@
             />
             <span class="text-xs text-gray-500">gems</span>
           </div>
-          <p v-if="gemCostInvalid" class="mt-1 text-xs text-red-500">Enter a non-negative amount (e.g. 10S).</p>
+          <p v-if="gemCostInvalid" class="mt-1 text-xs text-red-500">Enter an amount of 0 or more, such as 10S.</p>
           <p v-else-if="gemCostMode === 'custom'" class="mt-1 text-xs text-gray-400">
-            Every launch in the plan together costs at most this many gems (e.g. 10S = 10 septillion)
+            All launches together cost at most this many gems. 10S is 10 septillion.
           </p>
         </div>
 
@@ -133,7 +133,7 @@
               @input="setCraftingCostInput(($event.target as HTMLInputElement).value)"
               @blur="normalizeCraftingCostDraft"
             />
-            <!-- The unit lives in the input's aria-label; the icon repeats it visually. -->
+            <!-- Decorative: the input's aria-label names the unit. -->
             <base-icon
               icon-rel-path="egginc-extras/icon_golden_egg.png"
               :size="64"
@@ -141,12 +141,12 @@
               aria-hidden="true"
             />
           </div>
-          <p v-if="craftingCostInvalid" class="mt-1 text-xs text-red-500">Enter a non-negative amount (e.g. 25M).</p>
+          <p v-if="craftingCostInvalid" class="mt-1 text-xs text-red-500">Enter an amount of 0 or more, such as 25M.</p>
           <p v-else-if="missionFilters.maxGoldenEggCostEnabled" class="mt-1 text-xs text-gray-400">
-            Cap the golden eggs the plan's crafts may cost, at your own crafting prices
+            The plan's crafts cost at most this many golden eggs, at your current crafting prices.
           </p>
           <p v-else-if="playerGoldenEggs !== null" class="mt-1 text-xs text-gray-400">
-            Your balance, until you turn this on and set your own
+            No limit while this is off. Loading a save fills in your golden egg balance.
           </p>
         </div>
 
@@ -157,7 +157,7 @@
             type="checkbox"
             class="h-4 w-4 text-green-600 border-gray-300 rounded focus:ring-green-500"
           />
-          Show targets with no data
+          Show targets with insufficient data
         </label>
       </div>
     </section>
@@ -165,8 +165,8 @@
     <section>
       <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">Settings</h3>
       <p class="text-xs text-gray-400 mb-1">
-        Save badges show a value from your data; check Override to type your own; Manual means there's no data to
-        compare against.
+        Values marked Save come from your save. Tick Override to type your own instead. Values marked Manual have no
+        save value, so type them yourself.
       </p>
       <div class="divide-y divide-gray-100">
         <optimizer-setting-row
@@ -189,12 +189,11 @@
           :save-entries="previousCraftEntries"
           :manual-value="extras.previousCrafts"
           :min="0"
-          hint="This count applies to every artifact you're planning, not one count per artifact."
+          hint="One count, used for every artifact you're planning."
           @update:overridden="setOverridePreviousCrafts"
           @update:manual="setPreviousCraftCount"
         />
-        <!-- Capacity stops feeding the model once the per-egg budget is on, so the
-             control goes inert rather than staying live and changing nothing. -->
+        <!-- The per-egg budget replaces the tank's capacity. The level still sets the fueling rate. -->
         <div :class="perEggBudget ? 'opacity-40 pointer-events-none' : ''">
           <optimizer-setting-row
             label="Fuel tank level"
@@ -259,7 +258,9 @@
 
     <section>
       <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500 mb-2">Ships</h3>
-      <div class="text-sm text-gray-600 mb-2">{{ shipsVisibleCount }} of {{ totalShips }} ships visible</div>
+      <div class="text-sm text-gray-600 mb-2">
+        The optimizer may launch {{ shipsVisibleCount }} of {{ totalShips }} ships.
+      </div>
       <button
         type="button"
         class="w-full flex items-center justify-center px-3 py-1.5 border border-gray-300 shadow-sm text-sm rounded-md text-gray-600 bg-gray-100 hover:bg-gray-200 focus:outline-none"
@@ -340,8 +341,6 @@ import {
 } from '@/store';
 import { EFFORT_LEVELS, EFFORT_META } from 'lib/mission-optimizer/effort';
 
-const effortMeta = EFFORT_META;
-
 export default defineComponent({
   components: {
     BaseIcon,
@@ -376,7 +375,7 @@ export default defineComponent({
 
     function onWaitTimeBlur() {
       if (!isDurationNormalizable(waitTimeDraft.value)) {
-        // keep the text as typed rather than overwrite it with e.g. '>100yr'
+        // Invalid, or so long that it would be rewritten as '>100yr', which does not parse. Keep it as typed.
         return;
       }
       const normalized = formatDuration(parseDurationDays(waitTimeDraft.value), true);
@@ -401,12 +400,9 @@ export default defineComponent({
     const sourceZerogLevel = computed(() => playerShipsConfig.value?.epicResearchZerogLevel ?? null);
     const tankCapacityLabel = computed(() => formatEIValue(effectiveFuelTankCapacity.value, { trim: true }));
 
-    // The mode is only offered when the save actually carries a readable tank; without one there is
-    // nothing to budget against and the control would be a dead toggle, which is why it is not
-    // rendered at all then.
+    // Without a readable tank in the save there is nothing to budget against, so the checkbox is not shown.
     const canBudgetPerEgg = computed(() => playerTankFuels.value !== null);
-    // The store's gate is the one the solver runs against; restating it here is how the checkbox
-    // and the answer drift apart.
+    // Read from what the solve uses, not from the stored setting, which has no effect without a readable tank.
     const perEggBudget = computed(() => effectiveFuelByEggCapacity.value !== null);
 
     const perEggBudgetEntries = computed(() =>
@@ -432,8 +428,7 @@ export default defineComponent({
       setEffort(EFFORT_LEVELS[clamped]);
     }
 
-    // Measure against the rail, not the outer track: the notch centers sit at
-    // the rail's 0%/100%.
+    // Measured against the rail, which the notches span end to end. The track is wider.
     function selectFromClientX(clientX: number) {
       const rect = (effortRail.value ?? effortTrack.value)?.getBoundingClientRect();
       if (!rect || rect.width <= 0) return;
@@ -508,7 +503,7 @@ export default defineComponent({
       normalizeCraftingCostDraft,
       EFFORT_LEVELS,
       setScheduleSettings,
-      effortMeta,
+      EFFORT_META,
       effortTrack,
       effortRail,
       effortIndex,
@@ -524,7 +519,6 @@ export default defineComponent({
       playerGoldenEggs,
       playerPreviousCrafts,
       playerTankLevel,
-      playerShipsConfig,
       setCraftingLevel,
       setPreviousCraftCount,
       setTankLevel,
