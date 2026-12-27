@@ -1,5 +1,4 @@
-// The inline optimizer reads its visit off the live plan with the shared reader, so this runs against the plan
-// fixture that reader is tested on. See the README beside it.
+// Runs against the plan fixture that the optimizer's own plan reader is tested on. See the README beside it.
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -19,7 +18,7 @@ const EPIC_RESEARCH = { afx_mission_time: 55, afx_mission_capacity: 8 };
 const read = (actions: Action[], insertBefore = actions.length) =>
   currentHumilityVisit(actions, actions.slice(0, insertBefore), EPIC_RESEARCH);
 
-// A launch placed at the end of the plan's first visit, burning 100T of Curiosity.
+// The plan with a launch at the end of its first visit that burns 100T of Curiosity.
 function withLaunch(sourceTag?: string): Action[] {
   const actions = plan();
   const before = actions[2];
@@ -62,7 +61,7 @@ describe('the visit the planner is on', () => {
     const tank = { curiosity: 100e12, integrity: 0, humility: 50e12, resilience: 0, kindness: 0 };
     for (const action of actions.slice(1, 3)) action.endState = { ...action.endState, fuelTankAmounts: tank };
     expect(read(actions, 3)?.tankFree).toBe(fuelTankSizes[6] - 150e12);
-    // The fixture's second visit holds more than its tank does; there is simply no room.
+    // The fixture's second visit holds more fuel than its tank level allows, so no room is left.
     expect(read(plan())?.tankFree).toBe(0);
   });
 
@@ -79,7 +78,7 @@ describe('the visit the planner is on', () => {
 
   it('describes the visit without the missions the optimizer staged for it', () => {
     const current = read(withLaunch(humilitySourceTag('shift_a1b2c3d')), 4);
-    // Restaging replaces the launch, so its fuel is still there to spend and its time is not yet spent.
+    // Restaging replaces the launch, so neither its fuel nor its time counts as used.
     expect(current?.visit.fuelByEgg.get(ei.Egg.CURIOSITY)).toBe(450e12);
     expect(current?.visit.plannedDurationSeconds).toBe(86400);
   });
@@ -90,7 +89,7 @@ describe('the visit the planner is on', () => {
   });
 });
 
-// A plan small enough to count by hand: a 400T tank that arrives on Humility holding 100T of Curiosity.
+// A plan that arrives on Humility with 100T of Curiosity in a 400T tank.
 function smallPlan(): Action[] {
   const actions = plan().slice(0, 3);
   const tank = { curiosity: 100e12, integrity: 0, humility: 0, resilience: 0, kindness: 0 };
@@ -112,9 +111,9 @@ function after(previous: Action, id: string, type: string, fuel: Record<string, 
 describe('what staging already did to the tank', () => {
   const tag = humilitySourceTag('shift_a1b2c3d');
 
-  it('neither banks nor is crowded by the stores staged for this visit', () => {
+  it('leaves the stores staged for this visit out of both the budget and the used room', () => {
     const [start, arrival, wait] = smallPlan();
-    // A 250T Kindness store staged before the arrival, carried through every later snapshot.
+    // 250T of Kindness staged before the arrival, which every later snapshot then holds.
     const store = after(start, 'store_staged', 'store_fuel', { kindness: 250e12 }, tag);
     for (const action of [arrival, wait]) {
       action.endState = {
@@ -128,9 +127,9 @@ describe('what staging already did to the tank', () => {
     expect(current?.tankFree).toBe(fuelTankSizes[6] - 100e12);
   });
 
-  it('gives back what a staged launch really burned, not what it asked for', () => {
+  it('gives back what a staged launch burned, not what it asked for', () => {
     const [start, arrival, wait] = smallPlan();
-    // Asked for 80T of Humility from a tank holding none, so the tank gave none; burned 60T of Curiosity.
+    // The launch burned 60T of Curiosity. It also asked for 80T of Humility, but the tank had none.
     const launch = after(wait, 'launch_staged', 'launch_missions', { curiosity: 40e12 }, tag);
     (launch as unknown as { payload: unknown }).payload = { fuelConsumed: { curiosity: 60e12, humility: 80e12 } };
     const later = after(launch, 'wait_later', 'wait_for_time', {});
@@ -164,12 +163,12 @@ describe('the gem budget put to the optimizer', () => {
     expect(gemBudgetToAsk(80)).toBe(80);
   });
 
-  it("stays the answer's while the earnings move a little", () => {
+  it("stays at the answer's budget while the earnings move a little", () => {
     expect(gemBudgetToAsk(101, answered)).toBe(100);
     expect(gemBudgetToAsk(99, { ...answered, gemCost: 100 })).toBe(100);
   });
 
-  it('stays while the visit still earns what the answer costs: a smaller budget it fits in has no better plan', () => {
+  it('stays while the visit still earns what the answer costs', () => {
     expect(gemBudgetToAsk(60, answered)).toBe(100);
     expect(gemBudgetToAsk(59, answered)).toBe(59);
   });
@@ -178,7 +177,7 @@ describe('the gem budget put to the optimizer', () => {
     expect(gemBudgetToAsk(103, answered)).toBe(103);
   });
 
-  it('stays through what staging the answer did to the earnings, and follows them from there', () => {
+  it('stays when staging the answer changes the earnings, and follows later changes from there', () => {
     for (const earned of [200, 50]) {
       const staged = { ...answered, earned };
       expect(gemBudgetToAsk(earned, staged)).toBe(100);

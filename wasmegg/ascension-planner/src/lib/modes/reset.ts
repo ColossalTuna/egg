@@ -84,6 +84,6 @@ export async function resetAllStores(): Promise<void> {
   useSilosStore().$reset();
   useSalesStore().$reset();
   useNotesStore().$reset();
-  // What it reports is about the visit last staged into the old plan.
+  // Its fuel drift was reported for a visit staged into the old plan.
   useHumilityMissionsStore().clear();
 }

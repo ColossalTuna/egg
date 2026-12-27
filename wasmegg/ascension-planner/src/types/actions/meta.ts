@@ -27,7 +27,7 @@ export interface BaseAction {
   totalTimeSeconds: number;
   dependsOn: string[];
   dependents: string[];
-  /** Import source used to replace a visit's actions on re-import. */
+  /** Marks the actions staged for one Humility visit, so that staging it again replaces them. */
   sourceTag?: string;
   /** Planner bookkeeping the player never does: kept for the simulation and replays, hidden from the
    * Auto planner's shift list (e.g. a continued build recording the gear already on as its earnings

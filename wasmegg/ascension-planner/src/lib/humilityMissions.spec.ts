@@ -1,5 +1,5 @@
-// The planner's half of what the mission optimizer hands it: launches by enum name, fuel, and where they go. Reads the
-// fixtures `wasmegg/artifact-explorer/tests/unit/plan-visits.spec.ts` checks from the optimizer's side.
+// Uses the same fixtures as `wasmegg/artifact-explorer/tests/unit/plan-visits.spec.ts`, which checks them from the
+// optimizer's side.
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -24,7 +24,7 @@ import type { Action, LaunchMissionsPayload } from '@/types';
 const FIXTURES = new URL('../../../artifact-explorer/tests/fixtures/', import.meta.url).pathname;
 
 const solvedVisits = () => JSON.parse(readFileSync(FIXTURES + 'solved-visits.json', 'utf8')) as HumilityMissionsVisit[];
-// What staging records for a launch, as far as its description reads it.
+// A staged launch's payload, as far as its description reads it.
 const launchPayloadOf = (launches: ResolvedLaunch[]): LaunchMissionsPayload => ({
   missions: launches.map(launch => ({ ...launch })),
   totalTimeSeconds: 3600,
@@ -43,22 +43,21 @@ describe("mapping the optimizer's launches onto this app's enums", () => {
     ]);
   });
 
-  it("does not silently read the protobuf's EPIC as this app's", () => {
-    // The collision this seam exists to avoid: the protobuf numbers EPIC 2 and TUTORIAL 3, this
-    // app numbers EPIC 3. An answer carrying the integer 3 would mean two different missions.
+  it('rejects a duration number, which means different missions here and in the protobuf', () => {
+    // 3 is EPIC in this app. In the protobuf EPIC is 2 and TUTORIAL is 3.
     expect(DurationType.EPIC).toBe(3);
     const [visit] = solvedVisits();
     const withInteger = { ...visit, launches: [{ ...visit.launches[0], duration: 3 as unknown as string }] };
     expect(() => resolveLaunches(withInteger)).toThrow(HumilityMissionsError);
   });
 
-  it('rejects a duration it cannot plan rather than defaulting one', () => {
+  it('rejects a duration it cannot plan', () => {
     const [visit] = solvedVisits();
     const tutorial = { ...visit, launches: [{ ...visit.launches[0], duration: 'TUTORIAL' }] };
     expect(() => resolveLaunches(tutorial)).toThrow(/TUTORIAL/);
   });
 
-  it('rejects an unknown ship rather than dropping it from the plan', () => {
+  it('rejects an unknown ship', () => {
     const [visit] = solvedVisits();
     const bogus = { ...visit, launches: [{ ...visit.launches[0], ship: 'CHICKEN_TWELVE' }] };
     expect(() => resolveLaunches(bogus)).toThrow(/CHICKEN_TWELVE/);
@@ -81,7 +80,7 @@ describe("mapping the optimizer's launches onto this app's enums", () => {
     );
   });
 
-  it('rejects a count that would launch nothing or a fraction of a ship', () => {
+  it('rejects a count that is not a positive safe integer', () => {
     const [visit] = solvedVisits();
     for (const count of [0, -1, 1.9, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
       const bad = { ...visit, launches: [{ ...visit.launches[0], count }] };
@@ -91,12 +90,10 @@ describe("mapping the optimizer's launches onto this app's enums", () => {
 });
 
 describe('fuel', () => {
-  it("adds back the Humility the optimizer strips, from this app's own table", () => {
+  it("charges Humility, which the optimizer leaves out, from this app's own table", () => {
     const [visit] = solvedVisits();
     const ours = fuelForLaunches(resolveLaunches(visit));
 
-    // The answer has no humility key at all; the tank is charged for it here, so staging that
-    // copied its figures straight across would under-deduct.
     expect(visit.fuelRequired).not.toHaveProperty('humility');
     const expectedHumility =
       FUEL_REQUIREMENTS[Spaceship.ATREGGIES][DurationType.EPIC].find(r => r.egg === 'humility')!.amount * 9 +
@@ -105,14 +102,14 @@ describe('fuel', () => {
     expect(ours.humility).toBeGreaterThan(0);
   });
 
-  it('agrees with the optimizer on the four eggs it does report', () => {
-    // This is the tripwire, and it passing is the claim that the two tables have not drifted.
+  it('agrees with the optimizer on the four eggs it reports', () => {
+    // Fails when this app's fuel table and the optimizer's no longer match.
     for (const visit of solvedVisits()) {
       expect(fuelDrift(visit, fuelForLaunches(resolveLaunches(visit)))).toEqual([]);
     }
   });
 
-  it('reports drift instead of reconciling it', () => {
+  it('reports an egg on which the two disagree', () => {
     const [visit] = solvedVisits();
     const ours = fuelForLaunches(resolveLaunches(visit));
     const drifted = { ...visit, fuelRequired: { ...visit.fuelRequired, curiosity: ours.curiosity * 1.5 } };
@@ -121,7 +118,7 @@ describe('fuel', () => {
     ]);
   });
 
-  it('does not mistake float noise for drift', () => {
+  it('ignores differences the size of float rounding', () => {
     const [visit] = solvedVisits();
     const ours = fuelForLaunches(resolveLaunches(visit));
     const nudged = { ...visit, fuelRequired: { ...visit.fuelRequired, curiosity: ours.curiosity * (1 + 1e-12) } };
@@ -134,10 +131,10 @@ describe('finding a visit in the plan', () => {
 
   const ids = (plan: Action[]) => humilityVisitRuns(plan).map(run => run.visitId);
 
-  it('keys on the action that entered Humility, the same rule the optimizer slices by', () => {
+  it('identifies a visit by the action that entered Humility, as the optimizer does', () => {
     expect(ids(actions)).toEqual(['shift_a1b2c3d', 'shift_e5e5e5e']);
     expect(ids([])).toEqual([]);
-    // A run is keyed once, not once per action in it.
+    // Two actions on Humility in a row are one visit.
     expect(ids(actions.slice(0, 3))).toEqual(['shift_a1b2c3d']);
   });
 
@@ -145,17 +142,17 @@ describe('finding a visit in the plan', () => {
     for (const visit of solvedVisits()) expect(ids(actions)).toContain(visit.visitId);
   });
 
-  it('lands the launch at the end of the visit, after what the plan already does there', () => {
-    // Visit 1 runs actions 1-2, so its launch goes at 3, before the shift away.
+  it('puts the launch at the end of the visit, after what the plan already does there', () => {
+    // The first visit is actions 1 and 2, so its launch goes before the shift away at 3.
     expect(humilityVisitInsertIndex(actions, 'shift_a1b2c3d')).toBe(3);
-    // Visit 2 is the last thing in the plan; its launch goes at the end.
+    // The second visit ends the plan.
     expect(humilityVisitInsertIndex(actions, 'shift_e5e5e5e')).toBe(actions.length);
     expect(humilityVisitInsertIndex(actions, 'shift_gone')).toBeNull();
   });
 });
 
 describe('what staging a visit costs', () => {
-  it('stores only what the tank is short of, not the whole requirement', () => {
+  it('stores only what the tank is short of', () => {
     const [visit] = solvedVisits();
     const required = fuelForLaunches(resolveLaunches(visit));
 
@@ -167,7 +164,7 @@ describe('what staging a visit costs', () => {
     expect(fuelShortfalls(required, half)).toContainEqual({ egg: 'curiosity', amount: required.curiosity / 2 });
   });
 
-  it('schedules the makespan here, because the FTL level it depends on lives here', () => {
+  it("schedules the launches at the plan's FTL level", () => {
     const [visit] = solvedVisits();
     const launches = resolveLaunches(visit);
     const totalShips = launches.reduce((sum, l) => sum + l.count, 0);

@@ -1,5 +1,3 @@
-// The mission grid deducts Humility on launch but excludes it from the tank limit.
-
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -34,7 +32,7 @@ describe('the mission queue', () => {
     expect(rockets.isOverBudget).toBe(true);
   });
 
-  it('leaves an entry the headroom its own commitment already occupies', () => {
+  it('counts the fuel an entry already uses as available to that entry', () => {
     const rockets = useRocketsStore();
     fillTank(10);
     expect(rockets.maxForMission(Spaceship.ATREGGIES, DurationType.EPIC)).toBe(10);
@@ -44,8 +42,8 @@ describe('the mission queue', () => {
   });
 
   it('exempts Humility from the over-budget check while still costing it', () => {
-    // The tank is charged Humility on launch while the budget check skips it. One of the two is
-    // wrong; this pins which way it currently falls.
+    // A launch takes Humility from the tank, but the budget check skips it. One of the two is wrong, and this test only
+    // records the current behavior.
     const rockets = useRocketsStore();
     const tank = useFuelTankStore();
     fillTank(10);

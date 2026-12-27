@@ -1,6 +1,5 @@
-// The heavy half of the inline mission optimizer: it states the visit as the optimizer's problem. Importing
-// this module pulls in the loot dataset, so it is only ever reached through the lazily loaded optimizer panel.
-// It asks as the artifact explorer does, through the same shared functions.
+// Builds the optimizer request for a Humility visit, with the same shared functions as the artifact explorer. This
+// module pulls in the loot dataset, so only the lazily loaded optimizer panel may import it.
 
 import { fuelTankSizes, getCraftingLevelFromXp, type ShipsConfig } from 'lib';
 import { buildRecipeDag, computeCraftUnitPrices, computeOwnedStock } from 'lib/mission-optimizer';
@@ -17,13 +16,13 @@ import { durationSeconds, type OptimizerVisitSettings } from './humilityOptimize
 export interface OptimizerRequest {
   input: OptimizerRequestInput;
   timeSeconds: number;
-  /** What the visit earns for all its ships together, whether or not it is being enforced. */
+  /** The `gemBudget` argument, also when `gemLimit` is `unlimited` and the solve ignores it. */
   gemBudget: number;
 }
 
 /**
- * The solve for one visit, or null while its settings do not yet pose one (an event "time left" that is not a duration
- * included). `gemBudget` is what the visit's ships may cost together, by default what it earns over the time asked.
+ * The solve for one visit. Null while the settings are incomplete: no duration, no targets, or an event whose time left
+ * is not a duration. `gemBudget` caps what the ships cost together, by default at what the visit earns in its duration.
  */
 export function buildRequest(
   visit: HumilityVisit,
@@ -35,8 +34,7 @@ export function buildRequest(
   const schedule = scheduleArgsOf(settings);
   if (!Number.isFinite(timeSeconds) || settings.targetIds.length === 0 || !schedule) return null;
 
-  // Ship levels come from the save; epic research from the plan, which carries the player's levels and
-  // has no action that changes them.
+  // Ship levels come from the save. Epic research comes from the plan, which has no action that changes it.
   const config: ShipsConfig = {
     ...player.shipsConfig,
     epicResearchFTLLevel: visit.epicResearchFTLLevel,
@@ -53,15 +51,13 @@ export function buildRequest(
       recipeDag,
       desiredArtifactNodeIds: [...settings.targetIds],
       fuelCapacity: fuelTankSizes[visit.tankLevel],
-      // Absent means the pooled tank row: one capacity the optimizer splits across the eggs as it likes.
+      // Absent: only `fuelCapacity` applies, and the optimizer splits it across the eggs as it likes.
       fuelByEggCapacity: settings.fuelBudget === 'banked' ? new Map(visit.fuelByEgg) : undefined,
-      // The one fueling pad, at the output of the visit's tank level, which spaces launches the plan would send together.
       fuelingRate: fuelingRateOfLevel(visit.tankLevel),
       timeCapacityPerSlot: timeSeconds,
-      // Sleep and the event window, each absent when off, as the explorer asks them.
       ...schedule,
       ownedStock: computeOwnedStock(player.inventory, settings.targetIds, recipeDag),
-      // Absent means no cap on what the launches cost.
+      // Absent: no cap.
       gemBudget: settings.gemLimit === 'plan' ? gemBudget : undefined,
       craftBudget: settings.capCrafting
         ? { capacity: player.goldenEggs, unitPrices: computeCraftUnitPrices(recipeDag, player.inventory) }

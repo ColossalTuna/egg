@@ -45,9 +45,9 @@ import { useHumilityOptimizerStore } from '@/stores/humilityOptimizer';
 
 const store = useHumilityOptimizerStore();
 
-// The panel brings the solver and the loot dataset with it, several megabytes the Rockets tab should not
-// cost anyone who never opens this. Loaded on first open and kept for the rest of the session.
-// Annotated rather than passed as a type argument: `shallowRef`'s overloads distribute over `Component`.
+// Loaded on first open, because the panel brings in the solver and the loot dataset, which are several megabytes.
+// The type is an annotation because `shallowRef<Component | null>` does not type-check: its overloads distribute over
+// `Component`.
 const panel: ShallowRef<Component | null> = shallowRef(null);
 const loadError = ref('');
 

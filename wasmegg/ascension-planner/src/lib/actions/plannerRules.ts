@@ -94,7 +94,7 @@ export function registerPlannerStrategies(registerStrategy: typeof import('lib/p
   });
 }
 
-/** The fuel drift reported on staging is about the plan the visit was staged into, so a new plan starts without it. */
+/** Clears the fuel drift, which was reported for a visit staged into the previous plan. */
 export function onPlanImported(): void {
   useHumilityMissionsStore().clear();
 }

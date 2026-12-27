@@ -1,16 +1,16 @@
 <template>
   <div class="space-y-4">
     <p v-if="visitError" class="text-xs text-red-600">{{ visitError }}</p>
-    <p v-else-if="!current" class="text-xs text-gray-500">Shift to Humility to plan this visit's missions.</p>
+    <p v-else-if="!current" class="text-xs text-gray-500">Shift to Humility to plan missions for a visit.</p>
 
     <template v-else-if="settings">
-      <!-- Where the ships, inventory and crafting level come from. -->
+      <!-- The player's save -->
       <div
         v-if="!store.player"
         class="rounded-md border border-amber-200 bg-amber-50 p-2.5 flex flex-wrap items-center justify-between gap-2"
       >
         <p class="text-[11px] text-amber-800 leading-normal">
-          The optimizer needs your ship levels, inventory and crafting level, which this plan does not carry.
+          The optimizer needs your ship levels, inventory and crafting level, which are not in this plan.
         </p>
         <button
           type="button"
@@ -77,7 +77,7 @@
             {{
               timeRejected
                 ? 'Enter a duration such as 3d or 36h.'
-                : 'How long the three mission slots may be kept busy.'
+                : 'The plan keeps the three mission slots busy for at most this long.'
             }}
           </p>
         </div>
@@ -118,21 +118,23 @@
             </button>
           </div>
           <p class="mt-1 text-[11px] text-gray-400 leading-normal">
-            <template v-if="settings.fuelBudget === 'banked'">
+            <template v-if="settings.fuelBudget === 'banked' && bankedFuel.length === 0">
+              The tank holds no fuel for this visit yet. Try Full tank.
+            </template>
+            <template v-else-if="settings.fuelBudget === 'banked'">
               {{
                 stagedLaunch
-                  ? 'Only what the tank holds here before the staged missions burn theirs'
-                  : 'Only what is in the tank here'
-              }}<template v-if="bankedFuel.length > 0">:</template>
+                  ? 'Uses only the fuel in the tank before the staged missions launch:'
+                  : 'Uses only the fuel in the tank at launch:'
+              }}
               <span v-for="fuel in bankedFuel" :key="fuel.egg" class="inline-flex items-center gap-0.5 ml-1">
                 <img :src="eggIcon(fuel.egg)" class="h-3 w-3" :alt="VIRTUE_EGG_NAMES[fuel.egg]" />
                 {{ formatNumber(fuel.amount, 1) }}
               </span>
-              <template v-if="bankedFuel.length === 0"> — which is nothing yet. Try a full tank.</template>
             </template>
             <template v-else>
-              Plans against a full {{ formatNumber(tankCapacity, 0) }} tank. Staging adds the fuel stores to your
-              earlier visits.
+              Plans as if your whole {{ formatNumber(tankCapacity, 0) }} tank could be filled for this visit. Staging
+              stores the missing fuel in earlier visits.
             </template>
           </p>
         </div>
@@ -149,14 +151,16 @@
             <option value="unlimited">No limit</option>
           </select>
           <p class="mt-1 text-[11px] text-gray-400 leading-normal">
-            <template v-if="settings.gemLimit === 'plan'">
-              <template v-if="!timeInvalid">
-                All the ships together cost at most {{ formatNumber(earnedGems, 1) }} gems, what the visit earns over
-                that time.
-              </template>
-              <template v-else>All the ships together cost at most what the visit earns in that time.</template>
+            <template v-if="settings.gemLimit === 'unlimited'">
+              The ships may cost any amount, however long it takes to earn.
             </template>
-            <template v-else>Any ships, however long they take to afford.</template>
+            <template v-else-if="timeInvalid">
+              All ships together cost at most what the visit earns in its time on Humility.
+            </template>
+            <template v-else>
+              All ships together cost at most {{ formatNumber(earnedGems, 1) }} gems, what the visit earns in its time
+              on Humility.
+            </template>
           </p>
         </div>
 
@@ -170,7 +174,7 @@
             :checked="settings.capCrafting"
             @change="patch({ capCrafting: ($event.target as HTMLInputElement).checked })"
           />
-          Keep the crafting within my golden eggs ({{ formatNumber(store.player.goldenEggs, 1) }})
+          Keep crafting within my golden eggs ({{ formatNumber(store.player.goldenEggs, 1) }})
         </label>
 
         <OptimizerScheduleSettings class="sm:col-span-2" compact :model-value="settings" @update:model-value="patch" />
@@ -184,7 +188,7 @@
         </p>
         <p v-else-if="timeInvalid" class="text-xs text-gray-400">Enter the time on Humility to find a ship set.</p>
         <p v-else-if="scheduleInvalid" class="text-xs text-gray-400">
-          Enter the time left in the 2× capacity event to find a ship set.
+          Enter the time left in the 2× mission capacity event to find a ship set.
         </p>
         <p v-else-if="error" class="text-xs text-red-600">Could not compute a ship set: {{ error }}</p>
         <p v-else-if="!shown && computing" role="status" class="flex items-center gap-2 text-xs text-gray-500">
@@ -226,8 +230,7 @@
                 </li>
               </ul>
 
-              <!-- The same timeline and totals the explorer's card shows, here rather than under the breakdown,
-                   since what to launch is what staging puts in the plan. -->
+              <!-- Shown here instead of in the breakdown's card, because this is what staging puts in the plan. -->
               <OptimizerLaunchPlan
                 class="text-sm"
                 :solution="shown.solution"
@@ -263,13 +266,12 @@
               </dl>
 
               <p v-if="fuelOverflow > 0" class="text-[11px] text-red-600 leading-normal">
-                This ship set needs {{ formatNumber(fuelToStoreTotal, 1) }} more fuel than is banked, and the tank only
+                This ship set needs {{ formatNumber(fuelToStoreTotal, 1) }} more fuel than is banked, but the tank only
                 has room for {{ formatNumber(current.tankFree, 1) }}.
                 <template v-if="settings.fuelBudget === 'full-tank'">
-                  A full tank assumes all of it can hold what these ships burn, and part of yours already holds fuel
-                  they do not.
+                  Full tank plans for the whole tank, but part of yours holds fuel these ships do not use.
                 </template>
-                Make room in the Tank tab, give the visit less time, or plan with the banked fuel.
+                Make room in the Tank tab, shorten the time on Humility, or switch to Banked fuel.
               </p>
               <p v-else-if="fuelToStore.length > 0" class="text-[11px] text-amber-700 leading-normal">
                 {{ inPlan ? 'Stored for this launch:' : 'Not in the tank yet:' }}
@@ -277,25 +279,26 @@
                   <img :src="eggIcon(fuel.egg)" class="h-3 w-3" :alt="VIRTUE_EGG_NAMES[fuel.egg]" />
                   {{ formatNumber(fuel.amount, 1) }}
                 </span>
-                <template v-if="inPlan">Staging put it in your earlier visits to those eggs.</template>
+                <template v-if="inPlan">Staging stored it in earlier visits to those eggs.</template>
                 <template v-else>
-                  Staging stores it in your earlier visits to those eggs, or adds a visit where there is none.
+                  Staging stores it in earlier visits to those eggs, and adds visits where they are needed.
                 </template>
               </p>
 
               <p v-if="current.visit.visitIndex > 0" class="text-[11px] text-gray-400 leading-normal">
-                Solved on its own: drops and crafts from earlier Humility visits are not counted, so this may ask for
-                more than you still need.
+                Drops and crafts from earlier Humility visits are not counted, so this ship set may be more than you
+                still need.
               </p>
 
-              <!-- Applying it -->
+              <!-- Staging -->
               <div class="border-t border-gray-100 pt-3 space-y-2">
                 <p v-if="saving?.withEarningsSet !== undefined" class="text-[11px] text-gray-600 leading-normal">
-                  Earning the gems for these ships outlasts their flights by {{ formatDuration(saving.seconds) }} on the
-                  elr set{{
+                  On the ELR set, earning the gems for these ships takes {{ formatDuration(saving.seconds) }} longer
+                  than their flights. On the earnings set, it
+                  {{
                     saving.withEarningsSet > 0
-                      ? `, ${formatDuration(saving.withEarningsSet)} on the earnings set`
-                      : ' and is done in time on the earnings set'
+                      ? `takes ${formatDuration(saving.withEarningsSet)} longer`
+                      : 'is done in time'
                   }}.
                   <label class="ml-1 inline-flex items-center gap-1 cursor-pointer">
                     <input v-model="swapSet" type="checkbox" class="h-3 w-3 rounded text-blue-600 border-gray-300" />
@@ -303,8 +306,8 @@
                   </label>
                 </p>
                 <p v-else-if="saving && saving.seconds >= 60" class="text-[11px] text-gray-600">
-                  Earning the gems for these ships outlasts their flights by {{ formatDuration(saving.seconds) }}, which
-                  the visit is lengthened by.
+                  Earning the gems for these ships takes {{ formatDuration(saving.seconds) }} longer than their flights,
+                  so the visit lasts that much longer.
                 </p>
 
                 <div class="flex flex-wrap items-center gap-2">
@@ -324,7 +327,7 @@
                     {{ staging ? 'Staging…' : stagedLaunch ? 'Restage with this ship set' : 'Stage into plan' }}
                   </button>
                   <span v-if="stagedLaunch && !inPlan && fuelOverflow === 0" class="text-[11px] text-amber-700">
-                    The plan has a different answer staged for this visit. Restaging replaces it.
+                    The plan has a different result staged for this visit. Restaging replaces it.
                   </span>
                   <span v-else-if="inPlan" class="text-[11px] text-gray-500">
                     The launch, its fuel and the wait for the ships are in the action history.
@@ -332,7 +335,7 @@
                 </div>
                 <p v-if="stageError" class="text-[11px] text-red-600">{{ stageError }}</p>
                 <p v-if="inPlan && missionsStore.drift.length > 0" class="text-[11px] text-red-600 leading-normal">
-                  This planner charges different fuel than the optimizer assumed for
+                  The optimizer and this planner disagree on how much fuel these ships burn from
                   {{ missionsStore.drift.map(d => VIRTUE_EGG_NAMES[d.egg]).join(', ') }}. The plan uses this planner's
                   amounts.
                 </p>
@@ -392,7 +395,7 @@ import { useHumilityMissionsStore } from '@/stores/humilityMissions';
 import { useHumilityOptimizerStore } from '@/stores/humilityOptimizer';
 import { useInitialStateStore } from '@/stores/initialState';
 import { formatDuration, formatNumber } from '@/lib/format';
-import { HumilityMissionsError, resolveLaunches } from '@/lib/humilityMissions';
+import { resolveLaunches } from '@/lib/humilityMissions';
 import { humilitySourceTag, previewLaunchDurations } from '@/lib/humilityMissionsStage';
 import {
   currentHumilityVisit,
@@ -404,7 +407,7 @@ import {
   type OptimizerVisitSettings,
 } from '@/lib/humilityOptimizer';
 import { buildRequest } from '@/lib/humilityOptimizerEngine';
-import { VIRTUE_EGG_NAMES, type VirtueEgg } from '@/types';
+import { VIRTUE_EGG_NAMES, type LaunchMissionEntry, type VirtueEgg } from '@/types';
 
 const DURATION_PRESETS = ['1d', '3d', '7d', '14d'];
 const FUEL_OPTIONS: { value: FuelBudget; label: string }[] = [
@@ -417,13 +420,15 @@ const actionsStore = useActionsStore();
 const initialStateStore = useInitialStateStore();
 const missionsStore = useHumilityMissionsStore();
 
+// Relative. Keeps rounding in the fuel totals from reading as a shortfall or an overflow.
+const FUEL_ROUNDING = 1e-9;
+
 const eggIcon = (egg: VirtueEgg) => iconURL(`egginc/egg_${egg}.png`, 64);
 
 // ---------------------------------------------------------------------------
 // The visit and what it is being solved for
 // ---------------------------------------------------------------------------
 
-// Read together, so a plan the reader rejects shows its message instead of an empty card.
 const reading = computed<{ current: CurrentVisit | null; error: string }>(() => {
   try {
     const current = currentHumilityVisit(
@@ -434,7 +439,7 @@ const reading = computed<{ current: CurrentVisit | null; error: string }>(() => 
     return { current, error: '' };
   } catch (err) {
     if (!(err instanceof PlanSaveError)) throw err;
-    return { current: null, error: `This plan cannot be read for the optimizer: ${err.message}` };
+    return { current: null, error: `The optimizer cannot read this plan: ${err.message}` };
   }
 });
 const current = computed(() => reading.value.current);
@@ -452,7 +457,7 @@ const setDuration = (duration: string) => patch({ duration: duration.trim() });
 
 const timeSeconds = computed(() => (settings.value ? durationSeconds(settings.value.duration) : NaN));
 const timeInvalid = computed(() => !Number.isFinite(timeSeconds.value));
-// Typed, and not a duration: an empty field is only unanswered.
+// An empty field is not an error yet.
 const timeRejected = computed(() => timeInvalid.value && (settings.value?.duration ?? '') !== '');
 
 const bankedFuel = computed(() => {
@@ -469,8 +474,8 @@ const earnedGems = computed(() => (current.value ? gemBudgetFor(current.value.vi
 // Solving
 // ---------------------------------------------------------------------------
 
-// The meaning of the inputs, not their identity: the visit is rebuilt on every plan edit, and only a
-// change to what it has to spend should cost a solve. The gem budget is added below.
+// The inputs as a string, because every plan edit rebuilds the visit and only a changed value should start a solve. The
+// gem budget is added below.
 const question = computed(() => {
   const visit = current.value?.visit;
   const asked = settings.value;
@@ -478,7 +483,7 @@ const question = computed(() => {
   return JSON.stringify({
     visit: visit.visitId,
     settings: asked,
-    // A full tank is solved against the tank's size, whatever it holds.
+    // A full tank is solved for the tank's size, so what it holds does not matter.
     fuel: asked.fuelBudget === 'banked' ? [...visit.fuelByEgg] : null,
     tank: visit.tankLevel,
     ftl: visit.epicResearchFTLLevel,
@@ -486,7 +491,6 @@ const question = computed(() => {
     save: store.playerRevision,
   });
 });
-// What the ships may cost together, held at the answer's budget while that answer still stands.
 const gemBudget = computed(() => {
   const answered = store.solved?.question === question.value ? store.solved : undefined;
   return gemBudgetToAsk(earnedGems.value, answered);
@@ -494,7 +498,7 @@ const gemBudget = computed(() => {
 const questionKey = computed(() =>
   question.value === '' ? '' : `${question.value}|${settings.value?.gemLimit === 'plan' ? gemBudget.value : ''}`
 );
-// The event's "time left" is the one schedule setting that can be typed wrong.
+// Only the event's time left can be invalid. The other schedule settings are clamped.
 const scheduleInvalid = computed(() => settings.value !== null && scheduleArgsOf(settings.value) === null);
 const posed = computed(
   () =>
@@ -507,8 +511,9 @@ const posed = computed(
 const computing = ref(false);
 const error = ref('');
 
-// Lazy, so opening the panel on a visit with nothing to solve starts no worker.
+// Created on the first solve, so that opening the panel starts no worker.
 let client: OptimizerClient | null = null;
+// Goes up whenever a running solve is out of date, so its result is dropped.
 let generation = 0;
 let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -528,8 +533,7 @@ async function solve() {
     if (!request) return;
     const solutions = await (client ??= createOptimizerClient()).run(request.input);
     if (mine !== generation) return;
-    // Null is "no result is coming": superseded, or the worker was torn down.
-    if (solutions === null) return;
+    if (solutions === null) return; // superseded, or the client was terminated
     const [solution] = finalizeSolutions(solutions, request.input.recipeDag);
     if (!solution) throw new Error('the optimizer returned no plan');
     store.solved = {
@@ -555,14 +559,12 @@ async function solve() {
 watch(
   [questionKey, posed],
   () => {
-    // Retire a running request before its debounced replacement starts.
     ++generation;
     clearTimeout(debounceTimer);
     error.value = '';
-    // An answer kept from before the tab was switched away still stands if the question does.
+    // The store may still hold the answer from before the panel was unmounted.
     computing.value = posed.value && store.solved?.key !== questionKey.value;
     if (computing.value) debounceTimer = setTimeout(solve, 250);
-    // From here on the visit keeps what it was asked, whatever another visit's choices do to the defaults.
     if (posed.value && current.value) store.pin(current.value.visit);
   },
   { immediate: true }
@@ -583,7 +585,6 @@ const stale = computed(() => shown.value !== null && shown.value.key !== questio
 
 const view = computed(() => (shown.value ? solutionView(shown.value.solution, shown.value.player.inventory) : null));
 
-// What staging puts in the plan.
 const projected = computed(() => {
   const visit = current.value?.visit;
   return visit && shown.value ? projectSolvedVisit({ visit, solution: shown.value.solution }) : null;
@@ -591,7 +592,7 @@ const projected = computed(() => {
 const launches = computed(() => (projected.value ? resolveLaunches(projected.value) : []));
 const totalShips = computed(() => launches.value.reduce((sum, launch) => sum + launch.count, 0));
 
-// At this planner's own fuel table, which is what the launch will actually be charged.
+// From this planner's fuel table, which is what the plan charges.
 const fuelNeeds = computed(() => {
   const required = fuelForLaunches(launches.value);
   return NON_HUMILITY_EGG_IDS.map(([egg]) => ({ egg, amount: required[egg] })).filter(fuel => fuel.amount > 0);
@@ -600,29 +601,26 @@ const fuelToStore = computed(() => {
   const visit = current.value?.visit;
   if (!visit) return [];
   const banked = new Map(NON_HUMILITY_EGG_IDS.map(([egg, id]) => [egg, visit.fuelByEgg.get(id) ?? 0]));
-  return (
-    fuelNeeds.value
-      .map(need => ({ egg: need.egg, need: need.amount, amount: need.amount - (banked.get(need.egg) ?? 0) }))
-      // Relative, so rounding in a fuel total that exactly empties the tank does not read as a shortfall.
-      .filter(fuel => fuel.amount > fuel.need * 1e-9)
-  );
+  return fuelNeeds.value
+    .map(need => ({ egg: need.egg, need: need.amount, amount: need.amount - (banked.get(need.egg) ?? 0) }))
+    .filter(fuel => fuel.amount > fuel.need * FUEL_ROUNDING);
 });
 
 const fuelToStoreTotal = computed(() => fuelToStore.value.reduce((sum, fuel) => sum + fuel.amount, 0));
-// How far the stores this ship set needs overshoot the room the tank has for them. Known before staging
-// tries, so the card can say why rather than let it fail on the tank check.
+// How far the missing fuel exceeds the room in the tank. Staging would fail then, so the panel says why and disables
+// it.
 const fuelOverflow = computed(() => {
   const free = current.value?.tankFree ?? 0;
   const over = fuelToStoreTotal.value - free;
-  return over > fuelToStoreTotal.value * 1e-9 ? over : 0;
+  return over > fuelToStoreTotal.value * FUEL_ROUNDING ? over : 0;
 });
 
 // ---------------------------------------------------------------------------
 // Staging
 // ---------------------------------------------------------------------------
 
-// How much longer than the optimizer's makespan the visit has to last for the gems these ships cost, on the set it has
-// on and, where swapping would shorten that, on the earnings set.
+// How many seconds past the makespan the visit has to last to earn the gems for these ships: on the plan's artifact set
+// and, if a swap would shorten that, on the earnings set.
 const saving = computed(() => {
   if (!projected.value || totalShips.value === 0) return null;
   try {
@@ -637,14 +635,10 @@ const saving = computed(() => {
   }
 });
 
-// Ticked whenever the swap is faster; the player can untick it to keep the plan's set.
+// The player's choice, or null until they make one. By default the swap is on whenever it is faster.
 const swapChoice = ref<boolean | null>(null);
 const swapSet = computed({
-  get: () => {
-    if (swapChoice.value !== null) return swapChoice.value;
-    const wait = saving.value;
-    return wait?.withEarningsSet !== undefined && wait.withEarningsSet < wait.seconds;
-  },
+  get: () => swapChoice.value ?? saving.value?.withEarningsSet !== undefined,
   set: value => {
     swapChoice.value = value;
   },
@@ -666,20 +660,21 @@ const stagedLaunch = computed(() => {
   return null;
 });
 
-// Whether the plan already holds this answer, so the card can say so instead of offering to stage what is
-// there. The same ships can answer two questions, a different effort for one, and those differ in the wait
-// staged after the launch, so an answer staged in this session is also matched on what it was asked.
+/** The launches as a string that does not depend on their order. */
+function launchSignature(missions: readonly LaunchMissionEntry[]): string {
+  return missions
+    .map(m => `${m.ship}|${m.duration}|${m.targetAfxId ?? ''}|${m.doubled ? 2 : 1}|${m.count}`)
+    .sort()
+    .join(',');
+}
+
+// Whether the plan already has this answer staged. The same ships can answer two questions, for example at different
+// efforts, and then only the wait after the launch differs. So an answer staged in this session must match on its key
+// too.
 const inPlan = computed(() => {
   const visit = current.value?.visit;
   if (!visit || !shown.value || !stagedLaunch.value || launches.value.length === 0) return false;
-  const signature = (
-    missions: readonly { ship: number; duration: number; count: number; targetAfxId?: number; doubled?: true }[]
-  ) =>
-    missions
-      .map(m => `${m.ship}|${m.duration}|${m.targetAfxId ?? ''}|${m.doubled ? 2 : 1}|${m.count}`)
-      .sort()
-      .join(',');
-  if (signature(stagedLaunch.value.payload.missions) !== signature(launches.value)) return false;
+  if (launchSignature(stagedLaunch.value.payload.missions) !== launchSignature(launches.value)) return false;
   const staged = store.stagedAnswers[visit.visitId];
   return !staged || (staged.key === shown.value.key && staged.swap === swapSet.value);
 });
@@ -696,13 +691,13 @@ async function stage() {
   stageError.value = '';
   try {
     const swap = swapSet.value;
-    const { visitId, key } = shown.value!;
+    const { visitId, key } = shown.value;
     await missionsStore.stage(projected.value, { equipEarningsSet: swap });
     store.stagedAnswers[visitId] = { key, swap };
-    // Whatever staging did to the visit's earnings, this is still the answer to the question. See `gemBudgetToAsk`.
+    // Staging can change the visit's earnings without making this answer out of date. See `gemBudgetToAsk`.
     if (store.solved?.key === key) store.solved = { ...store.solved, earned: earnedGems.value };
   } catch (err) {
-    stageError.value = err instanceof HumilityMissionsError ? err.message : (err as Error).message;
+    stageError.value = (err as Error).message;
   } finally {
     staging.value = false;
   }
