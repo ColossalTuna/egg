@@ -244,12 +244,12 @@ describe('schedule settings', () => {
       // Exactly at bedtime is still the awake case.
       expect(timingTooltip(sleep(16))).toContain('You go to sleep at T+0 and wake at T+8h, then keep');
       expect(timingTooltip(event)).toBe(
-        'T+0 on the plan is now, the moment the event shows the time left you entered. ' +
+        'T+0 on the plan is now, when the event has the time left that you entered. ' +
           'Launches with the 2× badge go up inside the event. ' +
           'One ship fuels at a time, starting now, so launches due together go up a few minutes apart.'
       );
       expect(timingTooltip(sleep(3.5, true))).toMatch(
-        /^T\+0 on the plan is now, the moment the event shows the time left you entered\. You go to sleep at T\+12h30m/
+        /^T\+0 on the plan is now, when the event has the time left that you entered\. You go to sleep at T\+12h30m/
       );
     });
 

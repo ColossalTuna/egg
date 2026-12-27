@@ -1,5 +1,4 @@
-// Golden egg pricing of a plan's craft chain. The price curve comes straight from lib, so this module only
-// decides how many crafts of each node to price, and from which starting craft index.
+// Golden egg pricing of a plan's crafts. See OPTIMIZER.md, "Golden egg cost".
 
 import type { CraftingPriceParams, Inventory } from '../index';
 import { getArtifactTierPropsFromId, singleCraftCost } from '../index';
@@ -16,9 +15,8 @@ export function previousCraftsOf(playerInventory: Inventory | null | undefined, 
   return playerInventory.getItem({ name: props.afx_id, level: props.afx_level }).crafted;
 }
 
-// Every craft charged at the player's *next* craft price — deliberately the same linear price
-// `computeCraftUnitPrices` writes into the golden egg budget row, so the number the card reports is the number
-// the plan was chosen under. Linear in `crafts`, which is what makes it meaningful on fractional LP counts.
+// Charges every craft at the price of the player's next one. The craft budget is held at the same price
+// (`computeCraftUnitPrices`), so the card reports the cost the plan was chosen under. Craft counts can be fractional.
 export function linearCraftCost(params: CraftingPriceParams, previousCrafts: number, crafts: number): number {
   if (!Number.isFinite(crafts) || crafts <= 0) return 0;
   return crafts * singleCraftCost(params, previousCrafts);
@@ -30,11 +28,10 @@ export function craftCostOf(nodeId: string, crafts: number, playerInventory: Inv
   return linearCraftCost(params, previousCraftsOf(playerInventory, nodeId), crafts);
 }
 
-// Linear per-craft prices for the golden egg budget row. The game's price curve decreases in the craft
-// index, so charging every craft at the player's next (dearest) one over-states the true, concave cost:
-// a plan that satisfies the row is always affordable. It errs the other way too — a plan taking many
-// crafts of one node is charged as though every one cost the first one's price, so some affordable plans
-// are rejected — and the gap between the two is the node's base/low price ratio at worst.
+// Per-craft prices for the golden egg budget row, which has to be linear. In the game each craft of an item costs no
+// more than the one before, so charging them all at the next craft's price overstates the bill, by at most a factor of
+// the item's base/low price ratio. A plan within the budget is therefore always affordable, and some affordable plans
+// are rejected.
 export function computeCraftUnitPrices(
   recipeDag: RecipeDAG,
   playerInventory: Inventory | null | undefined
@@ -44,23 +41,21 @@ export function computeCraftUnitPrices(
     if (node.isLeaf) continue;
     const params = craftingPriceParamsOf(nodeId);
     if (!params) continue;
-    // Don't re-derive a single-craft price separately here: reuse linearCraftCost, or this row can drift from the bill it's supposed to bound.
     prices.set(nodeId, linearCraftCost(params, previousCraftsOf(playerInventory, nodeId), 1));
   }
   return prices;
 }
 
-// A node can occur many times in the rendered tree (duplicates carry the same
-// metrics), so dedupe by nodeId or the subtotal double-counts.
+// Counts each node once: it can occur several times in the tree, every time with the same metrics.
 export function craftChainCost(tree: RecipeTreeNode<CraftChainMetrics> | null): number {
-  const seen = new Map<string, number>();
+  const seen = new Set<string>();
+  let total = 0;
   const walk = (node: RecipeTreeNode<CraftChainMetrics>) => {
-    if (!seen.has(node.nodeId)) seen.set(node.nodeId, node.metrics.goldenEggCost);
+    if (!seen.has(node.nodeId)) total += node.metrics.goldenEggCost;
+    seen.add(node.nodeId);
     node.children.forEach(walk);
   };
   if (tree) walk(tree);
-  let total = 0;
-  for (const cost of seen.values()) total += cost;
   return total;
 }
 
@@ -69,8 +64,7 @@ export interface PlanCost {
   byNode: Map<string, number>;
 }
 
-// Plan-wide cost, priced off the unscaled `craftPrimal`: the craft pool is shared across targets, so this is
-// the single bill for the whole plan, not a sum of per-target shares.
+// The cost of every craft in the plan, each shared ingredient's crafts counted once.
 export function computePlanCraftingCost(
   solution: OptimizerSolution,
   playerInventory: Inventory | null | undefined

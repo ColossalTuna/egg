@@ -1,14 +1,12 @@
 import { allMissionTypes, ei, MissionType } from '../index';
 import DurationType = ei.MissionInfo.DurationType;
 
-// The game's caps on the two epic researches the optimizer reads. The UI holds its inputs to these, but a level can
-// still arrive from stale storage or a hand-edited save.
+// The game's caps on the two epic researches the optimizer reads.
 export const MAX_FTL_LEVEL = 60;
 export const MAX_ZEROG_LEVEL = 10;
 
-// Duration falls by 1% per FTL level, so a level past 100 would price a mission at zero or negative
-// seconds. Clamping here keeps every duration the optimizer sees positive and matching what the game
-// would fly at its own cap, whatever level the caller passes.
+// Stale storage or a hand-edited save can hold a level past the cap. Duration falls by 1% per level, so a level of 100 or
+// more would give a mission no duration at all.
 export function clampFTLLevel(level: number): number {
   return Number.isFinite(level) ? Math.min(MAX_FTL_LEVEL, Math.max(0, level)) : 0;
 }

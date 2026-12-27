@@ -1,5 +1,4 @@
-// Project a solved visit into what the ascension planner stages: whole launches by enum name, the fuel and
-// gems they take and how long they keep the slots.
+// Projects a solved visit into what the ascension planner stages.
 
 import { ei } from '../../index';
 
@@ -18,12 +17,9 @@ import {
 
 const EGG_NAME_BY_ID = new Map<ei.Egg, VirtueEgg>(NON_HUMILITY_EGG_IDS.map(([name, id]) => [id, name]));
 
-// One row per mission, target and capacity, totalled across daytime and overnight launches: the ascension planner
-// flies them alike, so there is no overnight split and no night counts. A doubled launch keeps its own
-// row, marked, because it brings home twice as much.
+// One row per mission, target and capacity. The planner flies daytime and overnight launches alike, so they share a row.
 function launchesOf(solution: OptimizerSolution): { launches: HumilityMissionsLaunch[]; gemCost: number } {
-  // Its own order (ship, duration, target, 1x before doubled), not the card's doubled-first one: launches are staged
-  // in this order, and a plan card's sort is not the plan's to change.
+  // Launches are staged in this order, which is independent of the card's.
   const lines = launchTotals(solution, { byOvernight: false }).sort(
     (a, b) =>
       a.ship.shipType - b.ship.shipType ||
@@ -36,7 +32,6 @@ function launchesOf(solution: OptimizerSolution): { launches: HumilityMissionsLa
     duration: durationEnumName(line.ship.durationType),
     targetAfxId: line.targetAfxId,
     count: line.numShipsLaunched,
-    // Absent rather than false on a 1x launch, so a plan without an event carries no marker at all.
     ...(line.doubled && { doubled: true as const }),
   }));
   const gemCost = lines.reduce((total, line) => total + line.ship.virtueGemCost * line.numShipsLaunched, 0);
@@ -47,11 +42,7 @@ function fuelRequiredOf(solution: OptimizerSolution): Partial<Record<VirtueEgg, 
   const fuel: Partial<Record<VirtueEgg, number>> = {};
   for (const [egg, amount] of solution.fuelByEgg) {
     const name = EGG_NAME_BY_ID.get(egg);
-    // Humility never appears here, per `makeLaunchOption` in problem-inputs.ts. AP re-derives all five
-    // figures from its own table and treats these as a cross-check, so an unexpected key here would be
-    // a claim rather than a correction.
-    if (name === undefined) continue;
-    fuel[name] = (fuel[name] ?? 0) + amount;
+    if (name !== undefined) fuel[name] = amount;
   }
   for (const [name] of NON_HUMILITY_EGG_IDS) {
     fuel[name] ??= 0;

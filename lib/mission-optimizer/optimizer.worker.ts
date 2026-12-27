@@ -1,5 +1,5 @@
-// Worker entry point for the mission-plan search. Imports `optimizeFull` directly rather than the lib
-// barrel, which re-exports the ~18MB loot dataset this bundle has no use for.
+// Worker entry point for the mission-plan search. It must not import the `lib/mission-optimizer` barrel, which would
+// put the 84MB loot dataset in this bundle.
 
 import { optimizeFull } from './optimizer-core';
 import {
@@ -11,21 +11,13 @@ import {
 
 const ctx = self as unknown as Worker;
 
-// Ids only ever increase, so anything below the newest one seen has already
-// been superseded on the main thread. A solve is about a second and the UI
-// posts one per input change.
-//
-// The reply still goes out. `optimizer-client` settles every id it has pending
-// and resolves a superseded one to null, so dropping the message rather than
-// answering it would leave that promise hanging forever.
+// Ids only increase, so a request below the newest one seen is superseded and is not solved. It is still answered:
+// `optimizer-client` settles a request only on its reply.
 let newestId = 0;
 
-// Hands control back to the event loop for one macrotask, so `message` events already queued are dispatched
-// — and their handlers have raised `newestId` — before we decide whether this request is stale.
-// Load-bearing: the solve runs synchronously, so without it `req.id < newestId` is never true for any request.
-//
-// A microtask yield is not enough: microtasks drain without returning to the task queue, so no `message`
-// event is delivered. It has to be a macrotask.
+// Lets the `message` events already queued run, and raise `newestId`, before a request is checked for staleness. The
+// solve is synchronous, so without this no request would ever look stale. It has to be a macrotask: microtasks run
+// before the next `message` event is delivered.
 const yieldToPendingMessages = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 ctx.onmessage = async (e: MessageEvent<OptimizerRequest>) => {
@@ -41,7 +33,6 @@ ctx.onmessage = async (e: MessageEvent<OptimizerRequest>) => {
     const solution = await optimizeFull({ ...req.args, options: optionsFromWire(req.args.options) });
     response = { id: req.id, ok: true, solutions: solutionsToWire([solution]) };
   } catch (err) {
-    // Without this a failed solve never resolves and the UI spins forever.
     response = { id: req.id, ok: false, error: err instanceof Error ? err.message : String(err) };
   }
   ctx.postMessage(response);

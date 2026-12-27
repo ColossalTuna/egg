@@ -1,7 +1,5 @@
-// Recipe-tree builders for the inventory and craft-chain panels. Only a node's shallowest occurrence is
-// expanded; the rest render inline as duplicates. Game recipe data is acyclic, but these builders still
-// terminate if handed a cycle (see optimizer-tree.spec.ts's malformed-DAG cases); the `expanded` set below
-// is what makes that true.
+// Recipe-tree builders for the inventory and craft-chain panels. Only a node's shallowest occurrence is expanded; the
+// others are marked as duplicates and have no children.
 
 import type { Inventory } from '../index';
 import { getArtifactTierPropsFromId, iconURL } from '../index';
@@ -17,13 +15,13 @@ export interface RecipeTreeNode<M> {
   isLeaf: boolean;
   isDuplicate: boolean;
   metrics: M;
-  children: RecipeTreeNode<M>[]; // empty for leaves AND duplicate occurrences
+  children: RecipeTreeNode<M>[]; // empty for leaves and for duplicates
 }
 
 export interface CanonicalOccurrence {
-  // shallowest depth at which each nodeId is reached from the root
+  // The shallowest depth at which each node is reached from the root.
   minDepth: Map<string, number>;
-  // the parent nodeId (null for the root) via which that shallowest depth was reached
+  // The parent it is reached through at that depth; null for the root.
   canonicalParent: Map<string, string | null>;
 }
 
@@ -41,7 +39,7 @@ export function computeCanonicalOccurrence(rootId: string, dag: RecipeDAG): Cano
     visited.add(nodeId);
 
     const node = dag.get(nodeId);
-    if (!node) continue; // matches buildRecipeTree's skip of unresolved refs
+    if (!node) continue; // `buildRecipeTree` skips unresolved children too.
 
     minDepth.set(nodeId, depth);
     canonicalParent.set(nodeId, parentId);
@@ -54,8 +52,8 @@ export function computeCanonicalOccurrence(rootId: string, dag: RecipeDAG): Cano
   return { minDepth, canonicalParent };
 }
 
-// The `expanded` set, not just the canonical check, is what prevents infinite
-// recursion should a cycle reach it.
+// Finite even on a cyclic recipe: only the occurrence at a node's shallowest depth has children. `expanded` covers a
+// recipe that lists one ingredient twice, whose two occurrences are both at that depth under the same parent.
 export function buildRecipeTree<M>(
   rootId: string,
   dag: RecipeDAG,
@@ -69,9 +67,8 @@ export function buildRecipeTree<M>(
   function build(nodeId: string, depth: number, qty: number, parentId: string | null): RecipeTreeNode<M> {
     const node = dag.get(nodeId)!;
     const props = getArtifactTierPropsFromId(nodeId);
-    const isCanonical =
-      depth === canonical.minDepth.get(nodeId) && parentId === (canonical.canonicalParent.get(nodeId) ?? null);
-    const isDuplicate = !isCanonical;
+    const isDuplicate =
+      depth !== canonical.minDepth.get(nodeId) || parentId !== (canonical.canonicalParent.get(nodeId) ?? null);
 
     const shouldExpand = !isDuplicate && !expanded.has(nodeId);
     if (shouldExpand) expanded.add(nodeId);
@@ -98,21 +95,20 @@ export function buildRecipeTree<M>(
   return build(rootId, 0, 1, null);
 }
 
-// Owned-inventory (all rarities) tree. A null inventory still builds the tree,
-// with zero-valued metrics.
+// Copies of a node the player owns, in every rarity. 0 without an inventory.
+function ownedCopies(playerInventory: Inventory | null, nodeId: string): number {
+  if (!playerInventory) return 0;
+  const props = getArtifactTierPropsFromId(nodeId);
+  return playerInventory.getItem({ name: props.afx_id, level: props.afx_level }).have;
+}
+
 export function computeInventoryTree(
   rootId: string,
   dag: RecipeDAG,
   playerInventory: Inventory | null
 ): RecipeTreeNode<{ have: number }> | null {
   const canonical = computeCanonicalOccurrence(rootId, dag);
-  const metricsFor = (nodeId: string): { have: number } => {
-    if (!playerInventory) return { have: 0 };
-    const props = getArtifactTierPropsFromId(nodeId);
-    const item = playerInventory.getItem({ name: props.afx_id, level: props.afx_level });
-    return { have: item.haveRarity[0] + item.haveRarity[1] + item.haveRarity[2] + item.haveRarity[3] };
-  };
-  return buildRecipeTree(rootId, dag, canonical, metricsFor);
+  return buildRecipeTree(rootId, dag, canonical, nodeId => ({ have: ownedCopies(playerInventory, nodeId) }));
 }
 
 export interface CraftChainMetrics {
@@ -120,11 +116,10 @@ export interface CraftChainMetrics {
   droppedShare: number;
   craftedShare: number;
   consumedShare: number;
-  goldenEggCost: number; // cost of this node's `craftedShare`; 0 for leaves
+  goldenEggCost: number; // of this node's `craftedShare`; 0 for leaves
 }
 
-// Units of each descendant consumed per craft of `nodeId`, summed over every
-// recipe path. No self term.
+// Units of each descendant consumed per craft of `nodeId`, summed over every recipe path. `nodeId` itself has no entry.
 function recursiveConsumption(
   dag: RecipeDAG,
   nodeId: string,
@@ -146,9 +141,9 @@ function recursiveConsumption(
   return out;
 }
 
-// Craft-chain breakdown tree. `craftPrimal`/`supplyByItem` are pooled across targets, so every metric
-// here is scaled to this target's share of demand — the root included, since a selected target can also be
-// an ingredient of another selected target. See OPTIMIZER.md.
+// One target's craft-chain breakdown. The solution pools crafts and supply over all targets, so every metric is scaled
+// to this target's share of the demand for its node. The root is scaled too, because a selected target can be an
+// ingredient of another. See OPTIMIZER.md, "Per-target display attribution".
 export function computeCraftChainTree(
   solution: OptimizerSolution,
   rootId: string,
@@ -168,12 +163,9 @@ export function computeCraftChainTree(
   }
 
   const consumptionMemo = new Map<string, Map<string, number>>();
-  // A target's demand for a node is what its chain consumes plus, when the node *is* that
-  // target, the target's own crafts — `recursiveConsumption` has no self term. Counting the
-  // self demand is what keeps the shares a partition when one selected target is an
-  // ingredient of another: without it the ingredient target claimed the whole pool in its own
-  // tree and the parent target claimed it again, so the two craft-chain subtotals summed past
-  // `computePlanCraftingCost(...).total`.
+  // What a target's chain consumes of a node, plus the target's own crafts when the node is the target. Without that
+  // second part, a target that is an ingredient of another would have its pool counted whole in its own tree and again
+  // in the other's, and the subtotals would add up to more than the plan's cost.
   const demandOf = (targetId: string, nodeId: string): number => {
     const targetCrafts = solution.perTarget.find(t => t.nodeId === targetId)?.expectedCrafts ?? 0;
     const chain = recursiveConsumption(dag, targetId, consumptionMemo).get(nodeId) ?? 0;
@@ -187,8 +179,7 @@ export function computeCraftChainTree(
       totalDemand.set(x, (totalDemand.get(x) ?? 0) + demandOf(target.nodeId, x));
     }
   }
-  // Nothing demands the node: hand the root its own pool whole, and split anything else
-  // evenly rather than hand each target all of it.
+  // When nothing demands a node, the root keeps its whole pool and any other node is split evenly over the targets.
   const evenShare = solution.perTarget.length > 0 ? 1 / solution.perTarget.length : 1;
   const shareOf = (nodeId: string): number => {
     const denom = totalDemand.get(nodeId) ?? 0;
@@ -198,22 +189,14 @@ export function computeCraftChainTree(
 
   const canonical = computeCanonicalOccurrence(rootId, dag);
   const metricsFor = (nodeId: string): CraftChainMetrics => {
-    const props = getArtifactTierPropsFromId(nodeId);
-    let ownedCount = 0;
-    if (playerInventory) {
-      const it = playerInventory.getItem({ name: props.afx_id, level: props.afx_level });
-      ownedCount = it.haveRarity[0] + it.haveRarity[1] + it.haveRarity[2] + it.haveRarity[3];
-    }
     const share = shareOf(nodeId);
     const dropped = Math.max(0, (solution.supplyByItem.get(nodeId) ?? 0) - (solution.ownedStock.get(nodeId) ?? 0));
     const pooledCrafts = solution.craftPrimal.get(nodeId) ?? 0;
     return {
-      ownedShare: ownedCount * share,
+      ownedShare: ownedCopies(playerInventory, nodeId) * share,
       droppedShare: dropped * share,
       craftedShare: pooledCrafts * share,
       consumedShare: (consumed.get(nodeId) ?? 0) * share,
-      // Price the pooled crafts once, then take this target's share of that bill. Pricing `pooledCrafts * share`
-      // would restart the decreasing curve for every target and overstate the total.
       goldenEggCost: craftCostOf(nodeId, pooledCrafts, playerInventory) * share,
     };
   };

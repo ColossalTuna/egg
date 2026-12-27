@@ -1,17 +1,16 @@
-// How often the player is willing to relaunch. Shared so the artifact explorer and the ascension
-// planner offer the same levels, mean the same thing by each, and describe them in the same words.
+// How often the player is willing to relaunch, shared by the artifact explorer and the ascension planner.
 
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const;
 
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
-// Launch period per effort level: a floor on each mission's effective
-// duration, so a slot runs at most one launch per period.
+// The launch period of each effort level: a mission counts as at least this long, so a slot makes at most one launch per
+// period.
 export const EFFORT_LAUNCH_PERIOD_SECONDS: Record<EffortLevel, number> = {
-  low: 86400, // 1 launch / slot / day
-  medium: 43200, // 2 launches / slot / day
-  high: 3600, // 1 launch / slot / hour
-  max: 0, // as often as the optimizer wants (raw durations)
+  low: 86400,
+  medium: 43200,
+  high: 3600,
+  max: 0,
 };
 
 export function isEffortLevel(x: unknown): x is EffortLevel {
@@ -22,7 +21,7 @@ export const EFFORT_META: Record<EffortLevel, { short: string; label: string; hi
   low: {
     short: 'Low',
     label: 'Low',
-    hint: 'One launch per slot per day — favors long, low-maintenance missions.',
+    hint: 'One launch per slot per day. Favors long missions that need little attention.',
   },
   medium: {
     short: 'Med',
@@ -37,6 +36,6 @@ export const EFFORT_META: Record<EffortLevel, { short: string; label: string; hi
   max: {
     short: 'Max',
     label: 'Max',
-    hint: 'No launch limit — relaunch the instant a mission lands.',
+    hint: 'No launch limit. Relaunch as soon as a mission lands.',
   },
 };

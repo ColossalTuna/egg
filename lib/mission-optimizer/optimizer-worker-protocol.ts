@@ -1,5 +1,6 @@
-// Message shapes shared by the optimizer worker and its main-thread client. Structured clone drops
-// prototypes: `ship` is a MissionType whose entire API is getters, so it is narrowed on the way out and rebuilt on the way in.
+// Message shapes shared by the optimizer worker and its main-thread client. Structured clone drops prototypes, and
+// `ship` is a `MissionType` whose API is all getters and methods, so it is sent as its two ids and rebuilt on arrival.
+// Everything else in the messages is plain data.
 
 import { ei, MissionType } from '../index';
 import type { OptimizeArgs } from './optimizer-core';
@@ -14,13 +15,8 @@ export type WireLaunchOption = Omit<LaunchOption, 'ship'> & { ship: WireShip };
 export type WireLaunchSolution = Omit<LaunchSolution, 'ship'> & { ship: WireShip };
 export type WireSolution = Omit<OptimizerSolution, 'choiceHistory'> & { choiceHistory: WireLaunchSolution[] };
 
-// The solve's own arguments, with only `options` narrowed: everything else in `OptimizeArgs` is plain
-// data (numbers, arrays and Maps) that structured clone carries intact, so it needs no
-// narrow/reconstruct pair the way `ship` does.
 export type WireOptimizeArgs = Omit<OptimizeArgs, 'options'> & { options: WireLaunchOption[] };
 
-// The id is the protocol's own, so it sits beside the arguments rather than among them. The worker
-// then forwards `args` whole, and a new solver argument needs no edit here.
 export interface OptimizerRequest {
   id: number;
   args: WireOptimizeArgs;

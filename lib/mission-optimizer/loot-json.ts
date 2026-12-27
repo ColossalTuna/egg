@@ -1,5 +1,5 @@
 import { ei } from '../index';
-// Not a relative path on purpose: see `loot-data.d.ts`.
+// A relative path here would make the type checker parse the whole dataset; see `loot-data.d.ts`.
 import data from '#loot-dataset';
 
 export default data as lootjson;

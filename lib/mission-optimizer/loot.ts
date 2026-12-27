@@ -17,18 +17,15 @@ export { lootdata, type ItemMissionLootStore };
 
 export function hasMissionLootData(missionId: string): boolean {
   if (/atreggies/.test(missionId)) {
-    return lootdata.missions.map(m => m.missionId).includes(missionId);
+    return lootdata.missions.some(m => m.missionId === missionId);
   }
   return true;
 }
 
 export function getMissionLootData(missionId: string): MissionLootStore {
-  for (const missionLoot of lootdata.missions) {
-    if (missionLoot.missionId === missionId) {
-      return missionLoot;
-    }
-  }
-  throw new Error(`there's no mission with id ${missionId}`);
+  const missionLoot = lootdata.missions.find(m => m.missionId === missionId);
+  if (missionLoot === undefined) throw new Error(`there's no mission with id ${missionId}`);
+  return missionLoot;
 }
 
 export function getMissionLevelLootAverageConsumptionValue(
@@ -122,9 +119,8 @@ export function missionDataNotEnough(mission: MissionType, totalDrops: number) {
   return totalDrops / mission.defaultCapacity < 20;
 }
 
-// Legendary drop rates come from counts[3] / totalDrops, and counts[3] is
-// often a single observation across tens of thousands of drops — far too
-// noisy to trust. Buckets below this minimum get zeroed by the optimizer.
+// A legendary drop rate is `counts[3] / totalDrops`, and `counts[3]` is often a single observation in tens of thousands
+// of drops. `enumerateLaunchOptions` reads a count below this minimum as 0.
 export const MIN_LEGENDARY_OBSERVATIONS = 5;
 
 let _maxLegendaryByItemId: Map<string, number> | null = null;
