@@ -4,8 +4,8 @@ export const EFFORT_LEVELS = ['low', 'medium', 'high', 'max'] as const;
 
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
-// The launch period of each effort level: a mission counts as at least this long, so a slot makes at most one launch per
-// period.
+// The launch period of each effort level: a mission counts as at least this long, so a slot makes at most one launch
+// per period.
 export const EFFORT_LAUNCH_PERIOD_SECONDS: Record<EffortLevel, number> = {
   low: 86400,
   medium: 43200,

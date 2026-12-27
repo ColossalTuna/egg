@@ -255,8 +255,8 @@ export function eventLaunches(seconds: number, nights: number, budgets: Budgets)
   );
 }
 
-// The most launches of `unitCost` that fit `capacity`, to within an ulp. `Math.floor` of the quotient alone can come out
-// one launch short, so the next count is checked as the row checks it, by its product.
+// The most launches of `unitCost` that fit `capacity`, to within an ulp. `Math.floor` of the quotient alone can come
+// out one launch short, so the next count is checked as the row checks it, by its product.
 export function maxLaunches(capacity: number, unitCost: number): number {
   const n = Math.floor(capacity / unitCost);
   return (n + 1) * unitCost <= capacity ? n + 1 : n;
@@ -348,10 +348,10 @@ function linkTwins(all: readonly Group[], kept: readonly Group[], budgets: Budge
   }
 }
 
-// The kept group that flies `kept[g]`'s launches as `variant`, or -1 (SPEC.md section 16). A doubled group's is the same
-// flight in the other doubled variant. A normal group's is its own doubled copy or, when that was not kept, the first
-// kept group that dominates the copy it would have had. That one need not pass `boundsFollowFromRows`, since it is used
-// only after the MILP.
+// The kept group that flies `kept[g]`'s launches as `variant`, or -1 (SPEC.md section 16). A doubled group's is the
+// same flight in the other doubled variant. A normal group's is its own doubled copy or, when that was not kept, the
+// first kept group that dominates the copy it would have had. That one need not pass `boundsFollowFromRows`, since it
+// is used only after the MILP.
 function copyOf(kept: readonly Group[], g: number, variant: DoubledVariant): number {
   const grp = kept[g];
   if (grp.variant === variant) return g;
@@ -552,8 +552,8 @@ function mergeCandidates(candidates: Candidate[], targets: readonly string[], it
   });
   return merged.map(members => {
     members.sort(cmpMembers);
-    // Members merge on fractions, which raw costs an ulp apart can share. The seconds and the cap are those of the member
-    // that flies, so the plan stays within what that option itself allows (SPEC.md section 1).
+    // Members merge on fractions, which raw costs an ulp apart can share. The seconds and the cap are those of the
+    // member that flies, so the plan stays within what that option itself allows (SPEC.md section 1).
     const [flown] = members;
     const yields = new Map(flown.yieldEntries);
     const legendaries = new Map(flown.legendaryEntries);

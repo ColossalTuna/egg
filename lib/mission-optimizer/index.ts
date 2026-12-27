@@ -45,8 +45,8 @@ export function buildRecipeDag(
   return recipeDag;
 }
 
-// The copies the player can feed a recipe, by node. Every rarity counts, because each can be demoted to common; an owned
-// legendary is not credited as one. See OPTIMIZER.md.
+// The copies the player can feed a recipe, by node. Every rarity counts, because each can be demoted to common; an
+// owned legendary is not credited as one. See OPTIMIZER.md.
 export function computeOwnedStock(
   playerInventory: Inventory | null | undefined,
   desiredArtifactNodeIds: string[],
@@ -116,8 +116,8 @@ function computeFuelByEgg(solution: OptimizerSolution): Map<ei.Egg, number> {
   return totals;
 }
 
-// Fills in the presentation fields on the main thread, once the worker has returned: `choiceHistory` sorted by ship, and
-// the expected drops, whose names and icons the worker does not look up.
+// Fills in the presentation fields on the main thread, once the worker has returned: `choiceHistory` sorted by ship,
+// and the expected drops, whose names and icons the worker does not look up.
 export function finalizeSolutions(solutions: OptimizerSolution[], dag: RecipeDAG): OptimizerSolution[] {
   for (const solution of solutions) {
     // Summed before the sort, so the totals add up in the order `optimizer-core.ts` used and match its own to the bit.

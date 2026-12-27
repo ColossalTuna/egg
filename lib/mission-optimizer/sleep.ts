@@ -36,8 +36,8 @@ export interface SleepCapacity {
 }
 
 // What `horizon` seconds offer one slot: the whole nights that end inside it, and the waking seconds around them. When
-// the plan starts in the night, both are counted from the first wake-up. Only a launch at T+0 can use the time before it
-// (`startVariants`).
+// the plan starts in the night, both are counted from the first wake-up. Only a launch at T+0 can use the time before
+// it (`startVariants`).
 export function sleepCapacity(horizon: number, sleep: number, wakeOffset = 0): SleepCapacity {
   const waking = DAY_SECONDS - sleep;
   const firstNight = firstNightSecondsOf(sleep, wakeOffset);

@@ -17,7 +17,8 @@ import {
 
 const EGG_NAME_BY_ID = new Map<ei.Egg, VirtueEgg>(NON_HUMILITY_EGG_IDS.map(([name, id]) => [id, name]));
 
-// One row per mission, target and capacity. The planner flies daytime and overnight launches alike, so they share a row.
+// One row per mission, target and capacity. The planner flies daytime and overnight launches alike, so they share a
+// row.
 function launchesOf(solution: OptimizerSolution): { launches: HumilityMissionsLaunch[]; gemCost: number } {
   // Launches are staged in this order, which is independent of the card's.
   const lines = launchTotals(solution, { byOvernight: false }).sort(

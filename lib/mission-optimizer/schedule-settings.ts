@@ -48,8 +48,8 @@ export interface ScheduleSettings {
   sleepHours: number;
   // Hours since the player last woke, at the plan's start; 0 is just woken up. Ignored with sleep off.
   hoursSinceWake: number;
-  // Whether a 2x mission capacity event is running, and how much of it is left, as typed (e.g. '48h', '3h30m'). The time
-  // left does not count down between visits.
+  // Whether a 2x mission capacity event is running, and how much of it is left, as typed (e.g. '48h', '3h30m'). The
+  // time left does not count down between visits.
   doubleCapacityEnabled: boolean;
   doubleCapacityRemaining: string;
 }
@@ -147,8 +147,8 @@ export function scheduleSettingsFieldsValid(x: Partial<Record<keyof ScheduleSett
 }
 
 // A stored record as the controls can show it: missing or mistyped fields take their defaults, and hours are held to
-// their ranges. Without `sleepEnabled`, sleep is on when the stored hours are above 0. A "time left" that does not parse
-// is kept, for the field to flag.
+// their ranges. Without `sleepEnabled`, sleep is on when the stored hours are above 0. A "time left" that does not
+// parse is kept, for the field to flag.
 export function normalizeScheduleSettings(stored: Partial<Record<keyof ScheduleSettings, unknown>>): ScheduleSettings {
   const base = newScheduleSettings();
   const hours = clampSleepHours(stored.sleepHours);

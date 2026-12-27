@@ -1,17 +1,17 @@
 // Dense primal simplex for the judge's craft LP: maximize c.x subject to A x <= b, x >= 0. It throws on a negative b_i,
 // which would make the slack basis infeasible, and on NaN in A, b or c.
 //
-// The craft LP does not go through HiGHS because that shifts the plan's reported value (`emit` in `solve.ts`) by 1.06e-6
-// to 3.56e-6 nats, which fails the arena's C2-honesty check on 11 of 18 instances. The plans themselves are unchanged.
-// See https://github.com/ColossalTuna/egg/issues/52.
+// The craft LP does not go through HiGHS because that shifts the plan's reported value (`emit` in `solve.ts`) by
+// 1.06e-6 to 3.56e-6 nats, which fails the arena's C2-honesty check on 11 of 18 instances. The plans themselves are
+// unchanged. See https://github.com/ColossalTuna/egg/issues/52.
 //
 // Pricing is Dantzig's rule. After a streak of degenerate pivots it switches for good to Bland's rule, which cannot
 // cycle. Bland's rule from the start is finite too, but has exceeded the iteration cap in practice.
 //
 // Each row is divided by its largest |A[i][j]|, and the objective by its largest |c[j]|, because the pivot and price
-// tolerances are absolute. Against raw numbers they accept rounding noise as a pivot, which destroys the basis, or price
-// an improving column as noise, which returns a suboptimal point as 'optimal'. |b_i| must stay out of the row's factor:
-// a dominant b_i would shrink the coefficients under the pivot floor, and the ratio test would then skip the
+// tolerances are absolute. Against raw numbers they accept rounding noise as a pivot, which destroys the basis, or
+// price an improving column as noise, which returns a suboptimal point as 'optimal'. |b_i| must stay out of the row's
+// factor: a dominant b_i would shrink the coefficients under the pivot floor, and the ratio test would then skip the
 // constraint. The rhs therefore keeps the row's whole range, and every tolerance applied to it is relative.
 
 // 'stalled' means the entering column has no pivot above the floor. The point is feasible and its objective is a valid
@@ -32,14 +32,14 @@ const PIVOT_REL = 1e-7;
 const PIVOT_ABS = 1e-9;
 // Ratios this close to the smallest one, relative to it, are the same vertex.
 const RATIO_TIE = 1e-9;
-// Rounding leaves the rhs slightly negative on degenerate pivots. Within this fraction of `rhsScale` it is clamped to 0;
-// beyond it the basis is infeasible.
+// Rounding leaves the rhs slightly negative on degenerate pivots. Within this fraction of `rhsScale` it is clamped to
+// 0; beyond it the basis is infeasible.
 const FEAS_REL = 1e-7;
 // Objective gain below this fraction of the objective's own size is a degenerate pivot.
 const IMPROVE_REL = 1e-12;
 
-// The column that enters the basis, or -1 at an optimum. Dantzig's rule takes the most negative price, Bland's the first
-// negative one.
+// The column that enters the basis, or -1 at an optimum. Dantzig's rule takes the most negative price, Bland's the
+// first negative one.
 function enteringColumn(prices: Float64Array, columns: number, bland: boolean): number {
   let enter = -1;
   let best = -PRICE_TOL;
@@ -109,8 +109,8 @@ export function simplexMax(
   }
   if (!(cScale > 0) || !Number.isFinite(cScale)) cScale = 1;
 
-  // The largest rhs the tableau has held. Cancelling two entries of size R leaves an error of order R * eps, which stays
-  // in the row through every later pivot, so feasibility is judged against this and not the current entries.
+  // The largest rhs the tableau has held. Cancelling two entries of size R leaves an error of order R * eps, which
+  // stays in the row through every later pivot, so feasibility is judged against this and not the current entries.
   let rhsScale = 1;
 
   const T: Float64Array[] = [];

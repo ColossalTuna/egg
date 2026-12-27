@@ -1,6 +1,6 @@
-// What the mission optimizer reads off an ascension planner plan, and the answer the planner stages back into it.
-// Ships and durations are passed as enum names, because the planner numbers durations differently from protobuf (EPIC is
-// 3 there and 2 here).
+// What the mission optimizer reads off an ascension planner plan, and the answer the planner stages back into it. Ships
+// and durations are passed as enum names, because the planner numbers durations differently from protobuf (EPIC is 3
+// there and 2 here).
 
 import { ei } from '../../index';
 
@@ -67,7 +67,8 @@ export interface HumilityMissionsVisit {
 
   launches: HumilityMissionsLaunch[];
 
-  // How long the planner waits the visit out: `OptimizerSolution.timeUnitsUsed`, in wall-clock seconds, nights included.
+  // How long the planner waits the visit out: `OptimizerSolution.timeUnitsUsed`, in wall-clock seconds, nights
+  // included.
   makespanSeconds: number;
   // Only a cross-check: the planner charges its own table's figures.
   fuelRequired: Partial<Record<VirtueEgg, number>>;

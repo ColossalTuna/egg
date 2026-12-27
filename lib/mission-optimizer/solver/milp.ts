@@ -45,8 +45,8 @@ export interface Layout extends DurationClasses {
   groups: number;
   crafts: number;
   targets: number;
-  // The distinct pad levels, ascending; empty when fueling never matters. Each slot has one binary column (`padCol`) for
-  // every level past the first.
+  // The distinct pad levels, ascending; empty when fueling never matters. Each slot has one binary column (`padCol`)
+  // for every level past the first.
   padLevels: number[];
   // The first column of each block. The slot columns come first (`nCol`).
   groupTotalBase: number;
@@ -333,8 +333,8 @@ export function gemCapIsSlack(model: Model): boolean {
 // `BUDGET_TOL`, which the plan is then held to with every group counted.
 const NEGLIGIBLE_GEM_LOAD = 1e-12;
 
-// Each group's coefficient in the `gem` row. Ship prices run from 1e10 to 4e38 gems, a wider span than HiGHS can read in
-// one row. So the cheapest groups are written as free, as long as all of them flown to their caps draw at most
+// Each group's coefficient in the `gem` row. Ship prices run from 1e10 to 4e38 gems, a wider span than HiGHS can read
+// in one row. So the cheapest groups are written as free, as long as all of them flown to their caps draw at most
 // `NEGLIGIBLE_GEM_LOAD`. See SPEC.md section 19.
 export function gemCoefficients(model: Model): number[] {
   const out = model.groups.map(grp => grp.gemFraction);
@@ -432,15 +432,16 @@ function addTotalRows(rows: Rows, model: Model, layout: Layout, qs: readonly num
   }
 }
 
-// The seconds a slot loses at each pad level while its first launch is fueled (SPEC.md section 18). With a 2x window that
-// is at most the window's waking seconds: a slot that flies no class that can go first has no launch before the close.
+// The seconds a slot loses at each pad level while its first launch is fueled (SPEC.md section 18). With a 2x window
+// that is at most the window's waking seconds: a slot that flies no class that can go first has no launch before the
+// close.
 function padLossesOf(model: Model, layout: Layout): number[] {
   if (!(model.eventWindowSeconds > 0)) return layout.padLevels;
   return layout.padLevels.map(level => Math.min(level, model.eventWindowBudget));
 }
 
-// Ends a row of slot `k` whose capacity `up` also loses the first launch's fueling: the top level's loss, less every step
-// down that the slot's `padCol` columns take. The `padlevel` rows say which steps it may take.
+// Ends a row of slot `k` whose capacity `up` also loses the first launch's fueling: the top level's loss, less every
+// step down that the slot's `padCol` columns take. The `padlevel` rows say which steps it may take.
 function endWithPadLoss(rows: Rows, layout: Layout, k: number, padLosses: readonly number[], up: number): void {
   for (let j = 1; j < padLosses.length; j++) rows.add(padCol(layout, k, j), -(padLosses[j] - padLosses[j - 1]));
   rows.end(-INF, up - (padLosses.length > 0 ? padLosses[padLosses.length - 1] : 0));
@@ -480,9 +481,10 @@ function addSlotRows(rows: Rows, model: Model, layout: Layout): void {
 // makes true.
 function addLaunchTimeRows(rows: Rows, model: Model, layout: Layout): void {
   if (model.eventWindowSeconds > 0) {
-    // The window loses the first launch's fueling as the slot does. Each doubled launch is also charged its own fueling.
-    // That part is a reservation, not a valid inequality: where every slot launches at one instant, all but one of the
-    // launches wait on the pad, and a doubled launch that waits past the close loses its yield (SPEC.md section 18).
+    // The window loses the first launch's fueling as the slot does. Each doubled launch is also charged its own
+    // fueling. That part is a reservation, not a valid inequality: where every slot launches at one instant, all but
+    // one of the launches wait on the pad, and a doubled launch that waits past the close loses its yield (SPEC.md
+    // section 18).
     const padLosses = padLossesOf(model, layout);
     for (let k = 0; k < layout.slots; k++) {
       rows.begin(`window_k${k}`);
@@ -600,7 +602,8 @@ function finisher(core: Core): (objective: Float64Array) => MilpModel {
 const FLAT_CUT_SLOPE = 1e-12;
 
 // A target whose ceiling is so high that the grid's floor lies past a score of `FLAT_FLOOR_SCORE` has only cuts where
-// `log(1 - e^-s)` is nearly flat, so the envelope prices abandoning the target at almost nothing: 0.09 nats at a score of
+// `log(1 - e^-s)` is nearly flat, so the envelope prices abandoning the target at almost nothing: 0.09 nats at a score
+// of
 // 4. Its grid is continued down to `DEEPEST_CUT_SCORE`, where abandoning it costs about 5.6 nats. SPEC.md section 15.
 export const FLAT_FLOOR_SCORE = 4;
 export const DEEPEST_CUT_SCORE = 1e-2;

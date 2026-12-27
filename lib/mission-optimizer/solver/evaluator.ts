@@ -34,8 +34,8 @@ function craftLpOf(model: Model, inventoryByItem: number[]): CraftLp {
 
 // Throws unless the simplex proves its point optimal. Every caller reads the solution as a maximum, and a 'stalled' one
 // is only a lower bound. Retrying cannot help: the stall belongs to the tableau at that basis, and `simplexMax`'s
-// termination rests on the pricing rule that chose it. `solve.ts` and `layout-draft.ts` rank a plan whose judgment throws
-// below every other. No stall was seen over the arena's four instances and 72 generated oracle ones.
+// termination rests on the pricing rule that chose it. `solve.ts` and `layout-draft.ts` rank a plan whose judgment
+// throws below every other. No stall was seen over the arena's four instances and 72 generated oracle ones.
 function solveCraft(lp: CraftLp, c: number[]): SimplexSolution {
   const solution = simplexMax(lp.rows, lp.rhs, c);
   if (solution.status !== 'optimal') {

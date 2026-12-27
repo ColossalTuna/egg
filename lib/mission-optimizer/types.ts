@@ -3,8 +3,8 @@ import { ei, MissionType } from '../index';
 // Marks a whole number; the type checker does not enforce it.
 type integer = number;
 
-// The capacity a launch flies at. A 2x mission capacity event doubles every mission launched inside its window, whenever
-// it lands.
+// The capacity a launch flies at. A 2x mission capacity event doubles every mission launched inside its window,
+// whenever it lands.
 //   normal    1x.
 //   event     2x. A slot's `event` launches together take no more seconds than the window.
 //   overhang  2x, at most one per slot: its last launch inside the window, which may fly on past the close.
@@ -25,8 +25,8 @@ export interface LaunchOption {
   rawTime: number; // the mission's real duration, with research
   // Sleep windows this launch flies through. Set by `sleepVariants` (`sleep.ts`); absent or 0 is a daytime launch.
   nights?: number;
-  // Set only by `startVariants` (`sleep.ts`), on a launch that may go up only at T+0 of a plan that starts in the night:
-  // the seconds from T+0 it holds its slot. `actualTime` and `nights` then count from the first wake-up.
+  // Set only by `startVariants` (`sleep.ts`), on a launch that may go up only at T+0 of a plan that starts in the
+  // night: the seconds from T+0 it holds its slot. `actualTime` and `nights` then count from the first wake-up.
   atStartSeconds?: number;
   // Set by `capacityVariants` (`capacity.ts`), whose doubled variants carry twice the drops. Absent is `normal`.
   variant?: CapacityVariant;
@@ -62,8 +62,8 @@ export interface LaunchSolution {
   ship: MissionType;
   actualFuel: number;
   actualFuelByEgg: Map<ei.Egg, number>;
-  // `actualTime`, `nights`, `variant` and `atStartSeconds` are the chosen option's, so one mission can have an entry per
-  // variant.
+  // `actualTime`, `nights`, `variant` and `atStartSeconds` are the chosen option's, so one mission can have an entry
+  // per variant.
   actualTime: number;
   // As the solver budgeted it. The views show `SlotLaunch.nights`, what the calendar's launch really flies through.
   nights?: number;

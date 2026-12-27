@@ -3,7 +3,7 @@
 import { allPossibleTiers, ei, useSearch, type AfxTier } from '../index';
 
 export function cmpArtifactTiers(a1: AfxTier, a2: AfxTier): number {
-  return a1.family.sort_key - a2.family.sort_key || a1.tier_number - a2.tier_number;
+  return Math.sign(a1.family.sort_key - a2.family.sort_key || a1.tier_number - a2.tier_number);
 }
 
 // Sorted on a copy, because `allPossibleTiers` belongs to lib and other modules read it.

@@ -88,8 +88,8 @@ export function launchTotals(solution: OptimizerSolution, { byOvernight = true }
         doubled: isDoubled(choice),
       });
   };
-  // On a sleep-aware plan the launches are counted off the calendar, so the totals agree with the timeline. The calendar
-  // has every launch of the plan exactly once.
+  // On a sleep-aware plan the launches are counted off the calendar, so the totals agree with the timeline. The
+  // calendar has every launch of the plan exactly once.
   if (byOvernight && (solution.sleepSeconds ?? 0) > 0 && solution.slots) {
     for (const slot of solution.slots)
       for (const launch of slot.launches)
@@ -171,9 +171,9 @@ export interface PlanTimeline {
   slots: SlotTimeline[];
 }
 
-// The plan's slots as the player flies them: every launch in order, one row per run, and a divider where the 2x capacity
-// event ends. On a sleep-aware plan a run stops at the end of a day, so no row spans a night. The rows count every launch
-// once and agree with `launchTotals`.
+// The plan's slots as the player flies them: every launch in order, one row per run, and a divider where the 2x
+// capacity event ends. On a sleep-aware plan a run stops at the end of a day, so no row spans a night. The rows count
+// every launch once and agree with `launchTotals`.
 export function planTimeline(solution: OptimizerSolution): PlanTimeline {
   const byDay = (solution.sleepSeconds ?? 0) > 0;
   const window = solution.eventWindowSeconds ?? 0;

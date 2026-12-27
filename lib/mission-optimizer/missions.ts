@@ -5,8 +5,8 @@ import DurationType = ei.MissionInfo.DurationType;
 export const MAX_FTL_LEVEL = 60;
 export const MAX_ZEROG_LEVEL = 10;
 
-// Stale storage or a hand-edited save can hold a level past the cap. Duration falls by 1% per level, so a level of 100 or
-// more would give a mission no duration at all.
+// Stale storage or a hand-edited save can hold a level past the cap. Duration falls by 1% per level, so a level of 100
+// or more would give a mission no duration at all.
 export function clampFTLLevel(level: number): number {
   return Number.isFinite(level) ? Math.min(MAX_FTL_LEVEL, Math.max(0, level)) : 0;
 }
