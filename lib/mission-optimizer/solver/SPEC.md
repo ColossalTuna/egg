@@ -762,10 +762,17 @@ finds those copies on the menu by their numbers, never in the model, so a copy t
 launch is held to this only when it is more than a microsecond before `E`. A doubled one is admitted up to a microsecond
 past it, so no launch at the edge has to be both.
 
-**A window never does worse than none** (`withoutWindow`). A problem with a 2x window can come back empty for want of a
-plan from the MILP. `solveWith` then solves it again without the window and flies that calendar under it, promoting what
-goes up inside. Its launches are all `normal` options, which the window leaves as they were. So it is a plan of the
-original problem, and promotion only raises its joint.
+**The fallback without the window** (`withoutWindow`). A problem with a 2x window can come back empty for want of a plan
+from the MILP. `solveWith` then solves it again without the window and flies that calendar under it, promoting what goes
+up inside. The window leaves the `normal` options as they were, except the T+0 ones of a plan that starts in the night,
+which it drops (section 17). So a calendar with none of those is a plan of the original problem, and promotion only
+raises its joint. Two kinds of calendar do not get that far:
+
+- One with a `normal` T+0 launch. The model has no group for its option, so `withoutWindow` returns null and the solve
+  returns the empty plan.
+- One whose start chain (section 18) sends a launch after bedtime, as the pad can when a plan starts at bedtime or just
+  before it. `flyGiven` checks each slot without the chain, reads that launch as sent while the player sleeps, and
+  throws.
 
 ## 17. A plan that starts after wake-up
 

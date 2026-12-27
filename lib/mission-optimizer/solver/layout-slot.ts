@@ -105,8 +105,7 @@ export interface Connector {
   nights: number;
   flex: number;
   // A doubled ship, which takes off as early as its day allows. When that is more than its flex before bedtime, its
-  // block ends before the wake-up its nights count to, and the next segment starts at that wake-up (SPEC.md section
-  // 13).
+  // block ends before the wake-up its nights count to. The next segment starts at that wake-up. SPEC.md section 13.
   early: boolean;
 }
 

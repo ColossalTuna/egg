@@ -1,10 +1,8 @@
 // Lays a solved plan out as the calendar it is returned with: per slot, its launches in order, each at a launch time
 // the verifier checks.
-// - Without a sleep window a slot's launches go back to back, doubled ones first, and all of them fit (SPEC.md section
-//   12).
+// - Without a sleep window a slot's launches go back to back, doubled ones first, and all fit (SPEC.md section 12).
 // - With one, each slot is laid out on the player's days (`layout-slot.ts`, SPEC.md section 10), and launches that do
-//   not fit are trimmed, the judge choosing which. A doubled launch that misses the 2x window is flown at 1x (section
-//   13).
+//   not fit are trimmed, the judge choosing which. A doubled launch that misses the 2x window flies at 1x (section 13).
 // - In both cases every launch that goes up inside the 2x window is flown doubled (section 16).
 // - With a fueling rate, the calendar is then re-timed on the fueling pad (`layout-pad.ts`, section 18).
 
@@ -496,8 +494,7 @@ export function layOutPlan(
   const { day } = model;
   const onPad = model.fuelingRate > 0;
   // With the pad and a sleep window, the slots are laid out against a window that closes a little early, as the MILP's
-  // rows read it. Launches sent exactly at the close cannot all go up there once the pad spaces them (SPEC.md section
-  // 18).
+  // rows read it. Once the pad spaces them, launches sent at the close cannot all go up there (SPEC.md section 18).
   const window = model.eventWindowSeconds - model.eventWindowPadReserve;
   const stats: LayoutStats = {
     launchesTrimmed: 0,

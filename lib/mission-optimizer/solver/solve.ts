@@ -459,7 +459,7 @@ function singleGroupPlans(model: Model, best: Incumbent): void {
 
 // The fallback for a problem with a 2x window whose own solve gave no plan (SPEC.md section 16): solve it without the
 // window, then fly that calendar under the window with every launch that goes up inside it doubled. Null when that is
-// no better than the empty plan.
+// no better than the empty plan, or when the calendar has a `normal` T+0 launch, which the model drops under a window.
 function withoutWindow(
   problem: PlanProblem,
   model: Model,

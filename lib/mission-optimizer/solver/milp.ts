@@ -602,9 +602,9 @@ function finisher(core: Core): (objective: Float64Array) => MilpModel {
 const FLAT_CUT_SLOPE = 1e-12;
 
 // A target whose ceiling is so high that the grid's floor lies past a score of `FLAT_FLOOR_SCORE` has only cuts where
-// `log(1 - e^-s)` is nearly flat, so the envelope prices abandoning the target at almost nothing: 0.09 nats at a score
-// of
-// 4. Its grid is continued down to `DEEPEST_CUT_SCORE`, where abandoning it costs about 5.6 nats. SPEC.md section 15.
+// `log(1 - e^-s)` is nearly flat, so the envelope prices abandoning the target at almost nothing. The cut at that score
+// prices it at 0.09 nats. The grid is then continued down to `DEEPEST_CUT_SCORE`, where abandoning the target costs
+// about 5.6 nats. SPEC.md section 15.
 export const FLAT_FLOOR_SCORE = 4;
 export const DEEPEST_CUT_SCORE = 1e-2;
 

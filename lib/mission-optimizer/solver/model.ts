@@ -471,8 +471,7 @@ function candidateOf(
     return null;
   }
 
-  // Launches at T+0 exist only when the plan starts in the night, and have to be back by the horizon (SPEC.md section
-  // 17).
+  // Launches at T+0 exist only when the plan starts in the night. They must land by the horizon. SPEC.md section 17.
   const firstNight = day?.firstNightSeconds ?? 0;
   const atStart = opt.atStartSeconds !== undefined;
   const atStartBlock = opt.atStartSeconds ?? 0;

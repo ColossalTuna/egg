@@ -65,8 +65,8 @@ export function readPlayerData(backup: ei.IBackup): PlayerData | null {
   shipsConfig.epicResearchFTLLevel ??= 0;
   shipsConfig.epicResearchZerogLevel ??= 0;
 
-  // Launch points in tenths, so that 25 LONG missions are exactly 350 and not 34.99999999999999 against a threshold of
-  // 35. A ship the player has never launched has no entry.
+  // Launch points in tenths. In points, 25 LONG missions at 1.4 each sum to 34.999999999999986 and miss a threshold of
+  // 35 points, while in tenths they are exactly 350. A ship the player has never launched has no entry.
   const launchPointTenths: Partial<Record<Spaceship, number>> = {};
 
   const missions = (backup.artifactsDb.missionArchive ?? [])

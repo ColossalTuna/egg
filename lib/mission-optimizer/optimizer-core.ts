@@ -49,8 +49,8 @@ export interface OptimizeArgs {
   // Seconds since the player last woke, at the plan's start (`solver/SPEC.md` section 17). Absent, 0, or a day or more:
   // the plan starts at wake-up. Ignored without `sleepSeconds`.
   wakeOffsetSeconds?: number;
-  // Seconds left of a 2x mission capacity event, starting now and capped at `MAX_DOUBLE_CAPACITY_SECONDS`. Absent or
-  // 0: no event.
+  // Seconds left of a 2x mission capacity event, starting now and capped at `MAX_DOUBLE_CAPACITY_SECONDS`. No event if
+  // absent or 0.
   eventWindowSeconds?: number;
   // Eggs a second the game's one fueling pad moves into a ship, from `fuelingRateOfLevel` (`solver/SPEC.md` section
   // 18). Absent: fueling takes no time.
