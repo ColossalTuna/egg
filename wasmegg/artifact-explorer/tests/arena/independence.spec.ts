@@ -124,6 +124,9 @@ const IMPLEMENTATION = [
   'solver/evaluator.ts', // objective evaluation; the judge is re-derived, not shared
   'solver/highs.ts',
   'solver/layout.ts',
+  'solver/layout-draft.ts',
+  'solver/layout-pad.ts',
+  'solver/layout-slot.ts',
   'solver/milp.ts',
   'solver/model.ts',
   'solver/pad.ts', // the planner's fueling-pad schedule; the arena checks the pad rule with `calendar.ts` instead

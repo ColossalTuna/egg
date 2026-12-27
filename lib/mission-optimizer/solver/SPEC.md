@@ -807,7 +807,7 @@ this section is guarded. `tests/unit/wake-offset.spec.ts` holds the model, the m
 
 The short first window defeats three of the layout's habits, so with an offset it has three more:
 
-- **More connector orders** (`connectorOrders`). The busy block acts like a landing of `x` into the first segment, which
+- **More connector orders** (`standingConnectors`). The busy block acts like a landing of `x` into the first segment, which
   calls for a short take-off, but the usual order puts the largest flex first. A slot of long overnight ships that does
   fit can then fail to stand and lose ship after ship. So two orders that start from the smallest flex are tried when
   the usual one does not stand.
@@ -862,7 +862,7 @@ sees it. That makes it a valid item in the fit rows and the window rows.
 - When `E < F` the window closes before the first wake-up. Only T+0 launches go up inside it, each its slot's last
   doubled launch, so every other doubled option is dropped, and so is every T+0 `event` copy.
 
-**In the layout,** the rest of a slot with a T+0 launch is laid out from `R` (`layOutAround`). `R`'s whole days are
+**In the layout,** the rest of a slot with a T+0 launch is laid out from `R` (`layOutAroundStart`). `R`'s whole days are
 gone, and the waking seconds of its day are a busy block, as in the awake case. The launch's block ends at the latest
 landing of its class's groups.
 
