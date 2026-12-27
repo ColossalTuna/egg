@@ -1,8 +1,9 @@
-// Primal simplex for the oracle: maximize c.x s.t. A x <= b, x >= 0, b >= 0.
-// Dense tableau with Bland's rule; instances are tiny, so the exact variant
-// is affordable.
+// The oracle's own primal simplex: maximize c.x subject to A x <= b and x >= 0, with b >= 0. A dense tableau with
+// Bland's rule, which cannot cycle, in float and in exact arithmetic.
 
 import { Frac } from './rational';
+
+const MAX_ITERATIONS = 10_000;
 
 export interface SimplexFloatResult {
   objective: number;
@@ -14,7 +15,7 @@ export interface SimplexResult {
   primal: Frac[];
 }
 
-// Float twin of simplexMaximize for cheap candidate ranking.
+// The float version, used where speed matters more than exactness.
 export function simplexMaximizeFloatFull(A: number[][], b: number[], c: number[]): SimplexFloatResult {
   const EPS = 1e-9;
   const m = A.length;
@@ -41,7 +42,7 @@ export function simplexMaximizeFloatFull(A: number[][], b: number[], c: number[]
     basis.push(n + i);
   }
 
-  for (let iter = 0; iter < 10000; iter++) {
+  for (let iter = 0; iter < MAX_ITERATIONS; iter++) {
     let enter = -1;
     for (let j = 0; j < n + m; j++) {
       if (T[m][j] < -EPS) {
@@ -65,7 +66,7 @@ export function simplexMaximizeFloatFull(A: number[][], b: number[], c: number[]
           bestRatio = ratio;
           leave = i;
         } else if (ratio < bestRatio + EPS && (leave === -1 || basis[i] < basis[leave])) {
-          // Bland tie-break on near-ties; bestRatio keeps the smaller value.
+          // A near-tie goes to the lowest basis index, and `bestRatio` keeps the smaller ratio.
           leave = i;
         }
       }
@@ -103,8 +104,8 @@ export function simplexMaximizeFull(A: Frac[][], b: Frac[], c: Frac[]): SimplexR
     }
   }
 
-  // Columns: [x_0..x_{n-1}, s_0..s_{m-1}, rhs]; the objective row's rhs
-  // accumulates the objective value as pivots proceed.
+  // Columns: x_0..x_{n-1}, slacks s_0..s_{m-1}, then the right-hand side, which in the objective row is the objective
+  // value.
   const width = n + m + 1;
   const T: Frac[][] = [];
   for (let i = 0; i < m; i++) {
@@ -127,12 +128,11 @@ export function simplexMaximizeFull(A: Frac[][], b: Frac[], c: Frac[]): SimplexR
     basis.push(n + i);
   }
 
-  const maxIters = 10000;
   for (let iter = 0; ; iter++) {
-    if (iter >= maxIters) {
+    if (iter >= MAX_ITERATIONS) {
       throw new Error('simplex iteration cap exceeded (cycling?)');
     }
-    // Bland: entering variable = lowest-index column with negative reduced cost.
+    // Bland: the lowest-index column with a negative reduced cost enters.
     let enter = -1;
     for (let j = 0; j < n + m; j++) {
       if (T[m][j].isNegative()) {
@@ -145,9 +145,9 @@ export function simplexMaximizeFull(A: Frac[][], b: Frac[], c: Frac[]): SimplexR
       for (let i = 0; i < m; i++) {
         if (basis[i] < n) primal[basis[i]] = T[i][width - 1];
       }
-      return { objective: T[m][width - 1], primal }; // objective value accumulated in rhs
+      return { objective: T[m][width - 1], primal };
     }
-    // Ratio test; Bland tie-break on lowest basis variable index.
+    // Ratio test; ties go to the lowest basis index.
     let leave = -1;
     let bestRatio: Frac | null = null;
     for (let i = 0; i < m; i++) {

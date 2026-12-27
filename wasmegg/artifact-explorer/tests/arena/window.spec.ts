@@ -1,5 +1,5 @@
-// Harness and judge behaviour around the 2x capacity window: the instances, the plan cache's key, the skips, the
-// window budgets in the packer, and C1 checking the calendar it was given. See ARENA.md, "The 2x capacity window".
+// The harness on problems with a 2x capacity window: the instances, the plan cache, the skips, the packer's window
+// budgets, and C1 on a calendar. See ARENA.md, "The 2x capacity window".
 
 import { afterEach, describe, expect, it } from 'vitest';
 import { ei, newShipsConfig, shipMaxLevel, spaceshipList, type ShipsConfig } from 'lib';
@@ -12,8 +12,8 @@ import { packFeasibleBudgets } from './pack-feasibility';
 
 const HOUR = 3600;
 
-// Henerprise alone, no FTL research: Short 24h, Standard 48h, Extended 96h. Every mission is longer than the
-// short windows below, which is what makes two different windows produce the identical menu.
+// Henerprise alone, no FTL research: Short 24h, Standard 48h, Extended 96h. All are longer than the short windows
+// below, so two of those windows give the same menu.
 function henerpriseOnly(): ShipsConfig {
   const config = newShipsConfig();
   config.epicResearchFTLLevel = 0;
@@ -44,7 +44,7 @@ function instance(eventWindowSeconds: number, sleepSeconds = 0): ArenaInstance {
 
 type Launch = { option: number; at: number };
 
-// A plan stated as its calendar, its allocation summed out of it.
+// A plan from its calendar, which gives the allocation too.
 function planOf(problem: PlanProblem, slots: Launch[][]): PlanResult {
   const allocation = new Array<number>(problem.options.length).fill(0);
   for (const slot of slots) for (const l of slot) allocation[l.option]++;
@@ -57,7 +57,7 @@ function planOf(problem: PlanProblem, slots: Launch[][]): PlanResult {
         launchAt: l.at,
         wakingSeconds: problem.options[l.option].actualTime,
         nights: 0,
-        // Written wrong on purpose: the harness reads doubling off its own menu, never off the candidate.
+        // Wrong for the doubled launches: the harness must read doubling from its own menu.
         doubled: false,
       }))
     ),
@@ -86,7 +86,7 @@ describe('instances', () => {
     delete process.env.ARENA_WAKE;
   });
 
-  it('start at wake-up unless ARENA_WAKE asks, and take the offset without moving any other field', () => {
+  it('start at wake-up unless ARENA_WAKE is set, which changes no other field', () => {
     const plain = [2000, 2001].map(generateInstance);
     expect(plain.every(i => !('wakeOffsetSeconds' in i))).toBe(true);
     process.env.ARENA_WAKE = '12';
@@ -101,7 +101,7 @@ describe('instances', () => {
     expect(() => generateInstance(2000)).toThrow(/ARENA_WAKE/);
   });
 
-  it('carry no window unless ARENA_WINDOW asks, and draw it without moving any other field', () => {
+  it('carry no window unless ARENA_WINDOW is set, which changes no other field', () => {
     const plain = [2000, 2001, 2017].map(generateInstance);
     expect(plain.every(i => i.eventWindowSeconds === 0)).toBe(true);
     process.env.ARENA_WINDOW = 'draw';
@@ -132,7 +132,7 @@ describe('what a candidate is handed', () => {
     expect(runChecks(planner, instance(0), [checkA11Window], {}).skipped).toEqual(['A11-window']);
   });
 
-  it('the menu is the arena’s own capacity rule over the enumerated one', () => {
+  it('hands over the menu that the arena’s own capacity rule makes', () => {
     const planner: Planner = problem => ({ allocation: new Array<number>(problem.options.length).fill(0) });
     const plain = run(planner, instance(0));
     const evented = run(planner, instance(48 * HOUR));
@@ -147,8 +147,7 @@ describe('what a candidate is handed', () => {
 
 describe('the plan cache keys on the window', () => {
   it('re-solves when only the window moved', () => {
-    // 1h and 2h against a menu whose shortest mission is 24h: no `event` variant at either, so the two menus are
-    // identical entry for entry and the window is the only thing that differs.
+    // The shortest mission is 24h, so windows of 1h and 2h have no `event` variant and give the same menu.
     let calls = 0;
     const planner: Planner = problem => {
       calls++;
@@ -187,16 +186,15 @@ describe('C1 checks the calendar it was given', () => {
       [],
       [],
     ]);
-    // Broken both ways: the 1x launch goes up inside the window, where the game doubles it, and the doubled one
-    // after it.
+    // The 1x launch goes up inside the window, where the game would double it, and the doubled one after it.
     expect(out.map(v => v.invariant)).toEqual(['C1-feasibility', 'C1-feasibility']);
     expect(out[0].detail).toMatch(/flies 1x inside the 2x window/);
     expect(out[1].detail).toMatch(/flies doubled, past the 2x window/);
   });
 
-  it('reads the window rule off the launch time, not the labels', () => {
-    // Two `overhang` launches in one slot, both going up inside the window: every launch here is doubled in the
-    // game, so the plan is legal although the solver's own rows would have labelled the first one `event`.
+  it('judges a doubled launch by its launch time, not its label', () => {
+    // Two `overhang` launches in one slot, both inside the window. The game doubles both, so the plan is legal,
+    // although the solver would label the first one `event`.
     const out = c1(window, p => [
       [
         { option: find(p, 'overhang', 24), at: 0 },
@@ -208,7 +206,7 @@ describe('C1 checks the calendar it was given', () => {
     expect(out).toEqual([]);
   });
 
-  it('fails the tail of a run of doubled launches that outlasts the window', () => {
+  it('fails the doubled launches of a run that go up after the window', () => {
     const out = c1(window, p => [
       Array.from({ length: 8 }, (_, i) => ({ option: find(p, 'event', 24), at: i * 24 * HOUR })),
       [],
@@ -233,12 +231,12 @@ describe('C1 checks the calendar it was given', () => {
   });
 });
 
-describe('the packer holds the window budgets as the labels state them', () => {
+describe('the packer holds the window budgets to the labels', () => {
   // [seconds, event seconds, overhangs] per launch class; slots of 100s, a 30s window.
   const pack = (costs: number[][], counts: number[], slots = 3) =>
     packFeasibleBudgets(costs, counts, [100, 30, 1], slots);
 
-  it('bounds each slot by the window, not only by the horizon', () => {
+  it('bounds each slot by the window as well as the horizon', () => {
     expect(pack([[10, 10, 0]], [9])).toBe('packs');
     expect(pack([[10, 10, 0]], [10])).toBe('infeasible');
   });
@@ -249,8 +247,8 @@ describe('the packer holds the window budgets as the labels state them', () => {
     expect(pack([[0, 0, 1]], [4])).toBe('infeasible');
   });
 
-  it('finds the one arrangement satisfying every budget at once', () => {
-    // Two slots. On seconds alone both event launches could share a slot; on the window alone they cannot.
+  it('finds one arrangement that satisfies every budget', () => {
+    // Two slots. Two event launches fit one slot by seconds and not by the window.
     expect(
       pack(
         [
@@ -273,7 +271,7 @@ describe('the packer holds the window budgets as the labels state them', () => {
     ).toBe('infeasible');
   });
 
-  it('feasible() reads the labels: two overhangs in each of three slots is refused, though C1 would pass them', () => {
+  it('feasible() refuses two overhangs a slot, which C1 would pass if both go up inside the window', () => {
     const planner: Planner = problem => ({ allocation: new Array<number>(problem.options.length).fill(0) });
     const { problem } = run(planner, instance(48 * HOUR));
     const allocation = new Array<number>(problem.options.length).fill(0);

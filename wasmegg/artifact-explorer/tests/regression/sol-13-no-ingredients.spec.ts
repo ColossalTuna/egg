@@ -1,3 +1,5 @@
+// SOL-13: a craftable target without ingredients could be crafted without limit, so the first LP was unbounded and the
+// solve stopped without a plan. It has to be scored on its drops alone. See SPEC.md section 1.
 import { describe, it, expect } from 'vitest';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 import { solveWith } from 'lib/mission-optimizer/solver/solve';
@@ -6,8 +8,7 @@ import { makeNode, makeOpt } from '../unit/spec-helpers';
 const solve = await loadHighs();
 
 describe('SOL-13 unbounded scale LP', () => {
-  it('a childless craftable target with legendary drops still gets a plan', () => {
-    // T is a craftable (isLeaf false) with no ingredients, so its craft column has no upper bound.
+  it('plans for a craftable target without ingredients on its drops', () => {
     const dag = new Map([['T', makeNode('T', false, [], 0.1)]]);
     const options = [makeOpt(0, 1, [], [['T', 0.01]])];
     const statuses: string[] = [];
@@ -22,9 +23,7 @@ describe('SOL-13 unbounded scale LP', () => {
       undefined,
       { report: true }
     );
-    // Mechanism check, changed with the SOL-13 fix: before it, the very first (scale) LP reported no finite
-    // optimum (statuses were exactly ['unbounded']) and the solve stopped there. An ingredient-less craftable
-    // now gets no craft column, so the solve runs and no LP in it is unbounded.
+    // The target gets no craft column, so no LP is unbounded.
     expect(statuses.length).toBeGreaterThan(0);
     expect(statuses).not.toContain('unbounded');
     expect(res.allocation[0]).toBeGreaterThan(0);

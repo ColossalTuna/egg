@@ -1,5 +1,5 @@
-// Arena runner. See ARENA.md for the tiers, the environment variables and what gates.
-// Opt-in via `ARENA`: the smoke tier alone is 12 minutes, so `pnpm test` never selects this file.
+// Runs the arena's sweep, which is skipped unless `ARENA` is set: the smoke tier alone takes about 12 minutes. ARENA.md
+// has the tiers, the environment variables and what fails a run.
 
 import { describe, expect, it } from 'vitest';
 import { resolve } from 'node:path';

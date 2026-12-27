@@ -1,5 +1,5 @@
-// STA-13: a solver that throws used to read as an answer that launches nothing. Runs the real page and the real
-// `optimizeFull` on a HiGHS that fails every call.
+// STA-13: a solver that failed was shown as a plan that launches nothing. The page has to show an error. This runs the
+// real page and the real `optimizeFull` on a HiGHS that throws on every call.
 import { afterEach, expect, it, vi } from 'vitest';
 import type { OptimizerRequestInput } from 'lib/mission-optimizer/optimizer-client';
 import { memoryStorage, mountPage, settle, unmountAll } from './page-harness';
@@ -13,7 +13,7 @@ vi.mock('@/components/optimizer/OptimizerInventoryPanel.vue', async () => (await
 vi.mock('ui/components/mission-optimizer/OptimizerSolutionCard.vue', async () =>
   (await import('./page-harness')).stub()
 );
-// By path: the package is a dependency of `lib`, so its bare name does not resolve from here.
+// By path, because the package is a dependency of `lib` and its name does not resolve from here.
 vi.mock('../../../../lib/node_modules/highs', () => ({
   default: async () => ({
     solve: () => {

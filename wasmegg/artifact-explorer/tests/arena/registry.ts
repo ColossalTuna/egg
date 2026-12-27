@@ -1,5 +1,5 @@
-// The arena roster: one line per candidate. Nothing else in the harness needs to know a candidate exists,
-// and the harness never imports a solver module directly. Baseline first — `formatComparison` reads `SOLVERS[0]`.
+// The arena roster, and the only harness file that imports a candidate. The first entry is the baseline the others are
+// compared with.
 
 import type { ArenaSolver } from './contract';
 import { highs } from './solvers/highs';

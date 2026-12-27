@@ -1,4 +1,5 @@
-// SOL-16: a NaN launch period (real loot data; the app's EFFORT_LAUNCH_PERIOD_SECONDS is a constant table).
+// SOL-16: a NaN launch period made every mission's time NaN, and the solver dropped them all and returned an empty
+// plan. It has to mean no minimum time between launches.
 import { describe, expect, it } from 'vitest';
 import { perfectShipsConfig } from 'lib';
 import { buildRecipeDag } from 'lib/mission-optimizer';
@@ -19,12 +20,12 @@ describe('SOL-16: NaN launch period', () => {
     });
     return { options, sol };
   };
-  it('control: period 0 yields a non-empty plan', async () => {
+  it('control: a period of 0 gives a plan that launches', async () => {
     const { options, sol } = await run(0);
     expect(options.length).toBeGreaterThan(0);
     expect(sol.choiceHistory.length).toBeGreaterThan(0);
   }, 120000);
-  it('NaN period does not turn a valid menu into an empty plan', async () => {
+  it('a NaN period gives a plan that launches', async () => {
     const { sol } = await run(NaN);
     expect(sol.choiceHistory.length).toBeGreaterThan(0);
   }, 120000);

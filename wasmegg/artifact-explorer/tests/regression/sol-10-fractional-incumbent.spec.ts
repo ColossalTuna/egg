@@ -1,3 +1,5 @@
+// SOL-10: when HiGHS returned fractional launch counts, the group totals and the slot columns were rounded separately,
+// into a plan that does not pack. Such a point has to be dropped. See SPEC.md section 6.
 import { describe, it, expect } from 'vitest';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 import { solveWith } from 'lib/mission-optimizer/solver/solve';
@@ -9,7 +11,7 @@ import { makeNode, makeOpt } from '../unit/spec-helpers';
 
 const real = await loadHighs();
 
-describe('SOL-10 fractional HiGHS point is rounded into an unpackable plan', () => {
+describe('SOL-10 fractional HiGHS point', () => {
   it('never emits an allocation that does not pack', () => {
     const ids = ['A', 'B', 'C', 'D'];
     const dag = new Map(ids.map(id => [id, makeNode(id, true)]));
@@ -19,7 +21,7 @@ describe('SOL-10 fractional HiGHS point is rounded into an unpackable plan', () 
       dag,
       targets: ids,
       fuelCapacity: 1,
-      timeCapacityPerSlot: 1, // one 1-second launch per slot: 3 launches fit in total
+      timeCapacityPerSlot: 1, // one launch per slot, 3 in all
       slots: 3,
       ownedStock: new Map(),
     };
@@ -27,8 +29,8 @@ describe('SOL-10 fractional HiGHS point is rounded into an unpackable plan', () 
     expect(layout.classes).toBe(1);
     expect(layout.groups).toBe(4);
 
-    // Real HiGHS for the scale LPs; the OA MILP (the one with integer columns) answers with a fractional
-    // point: four groups at 0.5 each, the shared class column [1, 1, 0] -- sums agree (2 == 2), slots fit.
+    // Real HiGHS for the scale LPs. The MILP, which has the integer columns, gets a fractional answer: 0.5 launches for
+    // each of the four groups, and [1, 1, 0] for the class they share. Both sum to 2 and the slots fit.
     const solve: MilpSolve = (model, limits) => {
       if (!model.columnIsInteger.some(x => x === 1)) return real(model, limits);
       const v = new Float64Array(model.columnCount);

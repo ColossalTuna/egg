@@ -1,5 +1,4 @@
-// Malformed or degenerate inputs to the solver's model, and the figures read off its answer: SOL-06, 07, 14, 15, 18, 19,
-// 21 and 22.
+// Malformed or extreme inputs to the solver's model, and the figures read from its answer.
 import { describe, expect, it } from 'vitest';
 import { ei } from 'lib';
 import { buildRecipeDag } from 'lib/mission-optimizer';
@@ -19,16 +18,19 @@ const base = (
   ...over,
 });
 
-describe('SOL-06: target with effects but no legendary tier', () => {
-  it('buildRecipeDag does not throw for a T1 (common-only) target', () => {
+// SOL-06: building the recipes for a target that has no legendary version threw. Its craft probability has to be 0.
+describe('SOL-06: target without a legendary version', () => {
+  it('buildRecipeDag does not throw for a T1', () => {
     expect(() => buildRecipeDag(['lunar-totem-1'], 30)).not.toThrow();
   });
-  it('buildRecipeDag does not throw for a craftable tier with no legendary effect (puzzle-cube-3)', () => {
+  it('buildRecipeDag does not throw for a craftable tier (puzzle-cube-3)', () => {
     expect(() => buildRecipeDag(['puzzle-cube-3'], 30)).not.toThrow();
   });
 });
 
-describe('SOL-18: missing unit prices vs a zero golden-egg budget', () => {
+// SOL-18: a craft without a price counted as free, so a golden egg budget of 0 still allowed it. It must not be
+// crafted.
+describe('SOL-18: missing craft prices and a golden egg budget of 0', () => {
   const run = async (unitPrices: Map<string, number>) => {
     const dag = craftDag(0.1);
     const options = [makeOpt(10, 1000, [['B', 5]])];
@@ -36,37 +38,40 @@ describe('SOL-18: missing unit prices vs a zero golden-egg budget', () => {
       base({ options, recipeDag: dag, desiredArtifactNodeIds: ['A'], craftBudget: { capacity: 0, unitPrices } })
     );
   };
-  it('control: priced craft + capacity 0 => no crafts', async () => {
+  it('control: a priced craft is not made', async () => {
     const s = await run(new Map([['A', 100]]));
     expect(s.expectedCrafts).toBeCloseTo(0, 9);
   });
-  it('empty price map + capacity 0 => still no crafts', async () => {
+  it('a craft without a price is not made', async () => {
     const s = await run(new Map());
     expect(s.expectedCrafts).toBeCloseTo(0, 9);
   });
 });
 
-describe('SOL-07: leaf-target figure depends on option order', () => {
+// SOL-07: for a target without a recipe but with a craft probability, the printed probability depended on the order of
+// two options that drop different amounts of it.
+describe('SOL-07: target without a recipe, options in either order', () => {
   const LEAF = 'lunar-totem-1';
   const mk = (supply: number): LaunchOption => makeOpt(10, 1000, [[LEAF, supply]], [[LEAF, 0.001]]);
   const run = async (opts: LaunchOption[], pCraft: number) => {
     const dag = new Map([[LEAF, makeNode(LEAF, true, [], pCraft)]]);
     return optimizeFull(base({ options: opts, recipeDag: dag, desiredArtifactNodeIds: [LEAF] }));
   };
-  it('pCraft=0 control: order does not matter', async () => {
+  it('control: pCraft 0 gives one probability', async () => {
     const a = await run([mk(1), mk(5)], 0);
     const b = await run([mk(5), mk(1)], 0);
     expect(a.bestProbability).toBeCloseTo(b.bestProbability, 12);
   });
-  it('pCraft>0: swapping option indices must not change bestProbability', async () => {
+  it('pCraft above 0 gives one probability', async () => {
     const a = await run([mk(1), mk(5)], 0.05);
     const b = await run([mk(5), mk(1)], 0.05);
     expect(a.bestProbability).toBeCloseTo(b.bestProbability, 9);
   });
 });
 
-describe('SOL-14: equivalent ships, cost ignored', () => {
-  it('allocation lands on the cheaper of two equivalent options', async () => {
+// SOL-14: of two options that differ only in gem cost, the plan could launch the dearer one.
+describe('SOL-14: equivalent ships at different gem costs', () => {
+  it('launches the cheaper one', async () => {
     const solve = await loadHighs();
     const dag = craftDag(0.1);
     const pricey = makeOpt(10, 1000, [['B', 5]]);
@@ -85,8 +90,10 @@ describe('SOL-14: equivalent ships, cost ignored', () => {
   });
 });
 
-describe('SOL-15: merged options report order-dependent running time', () => {
-  it('runningTimeSeconds is independent of option order', async () => {
+// SOL-15: two options with the same launch period and different flight times are merged, and the reported running time
+// depended on which came first.
+describe('SOL-15: merged options with different flight times', () => {
+  it('report one running time in either order', async () => {
     const dag = craftDag(0.1);
     const slow = makeOpt(10, 4 * 3600, [['B', 5]]);
     slow.rawTime = 2 * 3600;
@@ -100,8 +107,9 @@ describe('SOL-15: merged options report order-dependent running time', () => {
   });
 });
 
-describe('SOL-19: per-egg fuel map missing an egg', () => {
-  it('does not burn an egg the player has no budget for', async () => {
+// SOL-19: with fuel budgets per egg, an egg missing from them counted as unlimited. The player has none of it.
+describe('SOL-19: per-egg fuel budgets without one of the eggs', () => {
+  it('burns none of it', async () => {
     const dag = craftDag(0.1);
     const opt = makeOpt(1e12, 1000, [['B', 5]]);
     opt.fuelByEgg = new Map([[ei.Egg.INTEGRITY, 1e12]]);
@@ -119,15 +127,16 @@ describe('SOL-19: per-egg fuel map missing an egg', () => {
   });
 });
 
+// SOL-21: 1 - exp(-x) loses its digits when x is tiny, so small probabilities were printed wrong. `expm1` keeps them.
 describe('SOL-21: precision at tiny probabilities', () => {
-  it('drop probability at lambda=1e-13 matches -expm1(-lambda)', () => {
+  it('drop probability at lambda 1e-13', () => {
     const lam = 1e-13;
     const truth = -Math.expm1(-lam);
     const p = craftsToProbability(0, new Map([['T', lam]]), ['T'], new Map([['T', makeNode('T', true)]]));
     const rel = Math.abs(p.dropProbability - truth) / truth;
     expect(rel).toBeLessThan(1e-6);
   });
-  it('best probability at lambda=1e-13 matches -expm1(-lambda)', () => {
+  it('best probability at lambda 1e-13', () => {
     const lam = 1e-13;
     const truth = -Math.expm1(-lam);
     const p = craftsToProbability(0, new Map([['T', lam]]), ['T'], new Map([['T', makeNode('T', true)]]));
@@ -135,11 +144,12 @@ describe('SOL-21: precision at tiny probabilities', () => {
   });
 });
 
+// SOL-22: a joint probability below the smallest double. The solver and the page both have to give 0.
 describe('SOL-22: many tiny targets', () => {
   const N = 25;
   const ids = Array.from({ length: N }, (_, i) => `T${String(i).padStart(2, '0')}`);
   const dag = new Map(ids.map(id => [id, makeNode(id, true)] as const));
-  // One option whose per-launch lambda for each target is ~1e-14; the plan launches it once.
+  // One launch, worth 1e-14 on each target.
   const opts = [
     makeOpt(
       1,
@@ -148,7 +158,7 @@ describe('SOL-22: many tiny targets', () => {
       ids.map(id => [id, 1e-14] as [string, number])
     ),
   ];
-  it('a joint of ~1e-350 is exported as 0, which is also what the judge exports (no finite double exists)', async () => {
+  it('reports a joint of 1e-350 as 0, from the solver and from the page', async () => {
     const s = await optimizeFull(
       base({ options: opts, recipeDag: dag, desiredArtifactNodeIds: ids, fuelCapacity: 1, timeCapacityPerSlot: 1 })
     );
@@ -161,7 +171,6 @@ describe('SOL-22: many tiny targets', () => {
       DEFAULT_TUNING,
       { report: true }
     );
-    // True value is (1e-14)^25 = 1e-350 < Number.MIN_VALUE (5e-324): 0 is the correctly rounded double in both places.
     expect(res.reported!.jointProbability).toBe(0);
     expect(s.jointProbability).toBe(0);
     expect(s.jointProbability).toBe(res.reported!.jointProbability);

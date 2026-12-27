@@ -1,3 +1,5 @@
+// SOL-23: with two near-certain targets, one MILP on the fixed tangent grid returned plans up to 5.1e-5 nats below the
+// best. The refinement rounds have to close that. See SPEC.md section 5.
 import { describe, it, expect } from 'vitest';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 import { solveWith } from 'lib/mission-optimizer/solver/solve';
@@ -23,7 +25,7 @@ function inst(ra: number, rb: number, cap: number) {
 }
 
 describe('SOL-23 near-certain targets', () => {
-  // theta_A = ra * 3 * cap ~ 15 for each
+  // Theta (rate * 3 * cap) is 9 to 16.
   for (const [ra, rb, cap] of [
     [0.05, 0.05, 100],
     [0.05, 0.04, 100],
@@ -41,7 +43,6 @@ describe('SOL-23 near-certain targets', () => {
         if (v > best) best = v;
       }
       const got = logHit(ra * x) + logHit(rb * y);
-      // One MILP under the fixed grid left 1.6e-6 to 5.1e-5 nats here; the refinement rounds close it.
       expect(best - got).toBeLessThan(1e-7);
     });
   }

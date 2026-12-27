@@ -1,4 +1,5 @@
-// SOL-26: missing drop data (totalDrops = 0) with showNodata. Loot is mocked, as loot.spec.ts does.
+// SOL-26: with `showNodata` on, a mission target without a single recorded drop gave NaN rates (0 / 0). It has to give
+// no option. The loot data is a stand-in.
 import { describe, expect, it, vi } from 'vitest';
 import { ei, perfectShipsConfig, type ShipsConfig } from 'lib';
 import { enumerateLaunchOptions } from 'lib/mission-optimizer/problem-inputs';
@@ -29,7 +30,6 @@ vi.mock('lib/mission-optimizer/loot-json', async () => {
             {
               level: 0,
               targets: [
-                // A target nobody has data for: no drops recorded at all.
                 {
                   targetAfxId: Name.UNKNOWN,
                   totalDrops: 0,
@@ -59,7 +59,7 @@ describe('SOL-26: totalDrops = 0 under showNodata', () => {
     ['lunar-totem-2', makeNode('lunar-totem-2', false, [['lunar-totem-1', 2]], 0.1)],
     ['lunar-totem-1', makeNode('lunar-totem-1', true)],
   ]);
-  it('enumerates no option for a target nobody has data for, and so no NaN rate', () => {
+  it('enumerates no option for a target without data', () => {
     const options = enumerateLaunchOptions(cfg(), dag as any, 0);
     const vals = options.flatMap(o => [
       ...o.supplyVector.values(),
@@ -69,7 +69,7 @@ describe('SOL-26: totalDrops = 0 under showNodata', () => {
     expect(options).toEqual([]);
     expect(vals.every(Number.isFinite)).toBe(true);
   });
-  it('end to end, no NaN drop rows reach the card (option is never allocated)', async () => {
+  it('gives the card no NaN drops', async () => {
     const options = enumerateLaunchOptions(cfg(), dag as any, 0);
     const sol = await optimizeFull({
       options,

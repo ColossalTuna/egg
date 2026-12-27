@@ -1,5 +1,5 @@
-// The arena is only worth running if the harness and the candidates cannot see each other. That is a
-// property of the import graph, so it is asserted here rather than left to review. See ARENA.md.
+// The harness and the candidates must not share code, or an error in the shared part would go unseen. These tests read
+// the import statements. See ARENA.md, "Rules".
 
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -8,13 +8,11 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 const ARENA = __dirname;
 const TESTS = resolve(ARENA, '..');
 const SRC = resolve(TESTS, '../src');
-// The optimizer is shared with the ascension planner and lives in the workspace's `lib`.
 const LIB = resolve(TESTS, '../../../lib/mission-optimizer');
 const LIB_SPEC = 'lib/mission-optimizer';
-// The explorer's own barrel re-exports the shared one, so it is as much a way in as `LIB` is.
+// The explorer's own barrel, which re-exports `LIB`.
 const APP_LIB = join(SRC, 'lib');
-// The shared spec fixtures. `optimize` there runs the planner in-process, so it is as much a way to reach
-// the incumbent as `lib/mission-optimizer` is, and candidates are held away from both.
+// The unit specs' helpers. `optimize` in `spec-helpers.ts` runs the shipped planner.
 const UNIT = join(TESTS, 'unit');
 const SOLVERS = join(ARENA, 'solvers');
 
@@ -36,8 +34,8 @@ function importsOf(source: string): string[] {
   return out;
 }
 
-// Type-only imports move no code and are not a coupling; this strips the two statement forms erased
-// wholesale. An inline `import { type X }` is still reported, erring toward over-flagging.
+// Without `import type` and `export type` statements, which bring in no code. An inline `import { type X }` still
+// counts.
 function valueImportsOf(source: string): string[] {
   const withoutTypeImports = source
     .replace(/(?:^|\n)\s*import\s+type\s[^;]*?;/g, '\n')
@@ -84,8 +82,7 @@ function libModules(): string[] {
     .sort();
 }
 
-// Files that make up the fixed part of the arena: the problem, the rules, the
-// judge and the scoreboard.
+// The arena without its candidates, registry and specs.
 const HARNESS_FILES = [
   'calendar.ts',
   'capacity.ts',
@@ -98,30 +95,25 @@ const HARNESS_FILES = [
   'sleep.ts',
 ];
 
-// The planner and everything downstream of it. The harness must not run any of
-// this: it is the thing being measured.
+// The planner and everything that depends on it, which is what the arena measures. The harness must not run any of it.
 const IMPLEMENTATION = [
-  'capacity.ts', // the app's 2x capacity variants; the arena states its problems with its own `capacity.ts`
-  'objective.ts', // the objective's own g/g'/line search and the craft-count-to-probability step; the judge re-derives all three
-  'optimizer-client.ts', // worker-backed entry point to the planner
-  'optimizer-core.ts', // the plan pipeline; calls the planner
-  // Prices a finished plan and derives the cap's per-craft prices from the same curve. Everything here
-  // reads a plan, so the module sits downstream.
-  'optimizer-cost.ts',
-  'fueling.ts', // the apps' fueling rate from a tank size; the arena states its pad with its own rate in `instances.ts`
-  'optimizer-tree.ts', // craft-tree assembly from a plan
-  'optimizer-views.ts', // render models built from a plan
+  'capacity.ts', // the 2x variants; the arena has its own `capacity.ts`
+  'objective.ts', // the objective and its derivative; the judge has its own
+  'optimizer-client.ts',
+  'optimizer-core.ts',
+  'optimizer-cost.ts', // craft prices; `harness.ts` has its own `craftUnitPrices`
+  'fueling.ts', // the pad's rate by tank size; `instances.ts` has its own table
+  'optimizer-tree.ts',
+  'optimizer-views.ts',
   'optimizer-worker-protocol.ts',
   'optimizer.worker.ts',
-  // The ascension-planner seam. `write.ts` projects a finished plan; the other two read the file
-  // that supplies one's budgets. None of it is anything the arena states a problem with.
   'plan/read.ts',
   'plan/schema.ts',
   'plan/write.ts',
-  'schedule-settings.ts', // the apps' sleep and 2x event settings, bounded by `sleep.ts` and `capacity.ts`
-  'sleep.ts', // the app's sleep variants and capacities; the arena states its problems with its own `sleep.ts`
+  'schedule-settings.ts',
+  'sleep.ts', // the sleep variants and budgets; the arena has its own `sleep.ts`
   'solver/days.ts',
-  'solver/evaluator.ts', // objective evaluation; the judge is re-derived, not shared
+  'solver/evaluator.ts', // the solver's judge; the arena's is `../oracle/evaluate.ts`
   'solver/highs.ts',
   'solver/layout.ts',
   'solver/layout-draft.ts',
@@ -129,20 +121,20 @@ const IMPLEMENTATION = [
   'solver/layout-slot.ts',
   'solver/milp.ts',
   'solver/model.ts',
-  'solver/pad.ts', // the planner's fueling-pad schedule; the arena checks the pad rule with `calendar.ts` instead
+  'solver/pad.ts', // the pad's schedule; the arena checks the pad in `calendar.ts`
   'solver/simplex.ts',
   'solver/solve.ts',
   'solver/types.ts',
-  'solver/verify.ts', // the planner's own calendar verifier; the arena verifies with `calendar.ts` instead
+  'solver/verify.ts', // the solver's calendar verifier; the arena's is `calendar.ts`
 ];
 
-// Game data, problem construction and pure types. The harness needs these to state a problem at all, and
-// none of them decide anything about a plan.
+// Game data, problem construction and types. The harness states its problems with these, and none of them decides
+// anything about a plan.
 const PROBLEM_SURFACE = [
   'artifact-catalog.ts',
   'effort.ts',
   'index.ts',
-  'loot-data.d.ts', // what the type checker sees in place of the dataset; no code
+  'loot-data.d.ts',
   'loot-json.ts',
   'loot.ts',
   'missions.ts',
@@ -151,9 +143,8 @@ const PROBLEM_SURFACE = [
   'types.ts',
 ];
 
-// The entries allowed to import production code, because they *are* production code: each is a shim around
-// `lib/mission-optimizer/solver/`. The exception stays narrow — only into `lib/mission-optimizer/solver/`, and only for a file that does
-// no solving of its own, which the shim check below enforces on every entry in this list.
+// The candidates allowed to import production code, and only from `lib/mission-optimizer/solver/`: each wraps the
+// shipped solver. The shim test below checks that they contain no solving of their own.
 const SHIM_ENTRIES = [join(SOLVERS, 'highs', 'index.ts')];
 const SHIMS_MAY_IMPORT = join(LIB, 'solver');
 
@@ -162,7 +153,6 @@ describe('arena independence', () => {
     const classified = [...IMPLEMENTATION, ...PROBLEM_SURFACE].sort();
     expect(new Set(classified).size).toBe(classified.length);
     expect(classified).toEqual(libModules());
-    // The planner specifically must be on the forbidden side, whatever else moves.
     expect(IMPLEMENTATION).toContain('optimizer-core.ts');
     expect(IMPLEMENTATION.filter(m => m.startsWith('solver/')).length).toBeGreaterThan(0);
   });
@@ -184,8 +174,7 @@ describe('arena independence', () => {
   });
 
   it('the harness names no solver', () => {
-    // `registry.ts` is the only file allowed to know which candidates exist. Code only: a comment may cite
-    // `lib/mission-optimizer/solver/SPEC.md` as the document an invariant was argued in.
+    // Only `registry.ts` may. Comments are not checked.
     const offenders: string[] = [];
     for (const file of HARNESS_FILES) {
       const src = stripComments(readSource(file));
@@ -218,11 +207,8 @@ describe('arena independence', () => {
   });
 
   it('candidates re-derive everything: no value import from lib/mission-optimizer or tests/unit', () => {
-    // Types move no code. What is excluded is running any of the incumbent's machinery — its LP, its tangent
-    // grid, its packer, its search. `SHIM_ENTRIES` is a named exception; everything else here is still forbidden.
-    //
-    // `tests/unit` is barred on the same grounds as `lib/mission-optimizer`, not as a tidiness rule: `spec-helpers.ts`
-    // there calls `optimizeFull`, so a candidate reaching it would be the incumbent measured against itself.
+    // Types are allowed, because they bring in no code. `tests/unit` is excluded because its helpers run the shipped
+    // planner, and a candidate using it would be the shipped planner measured against itself.
     const offenders: string[] = [];
     for (const path of walk(SOLVERS)) {
       const rel = path.slice(SOLVERS.length + 1);
@@ -237,8 +223,6 @@ describe('arena independence', () => {
   });
 
   it('the shim entries are shims and nothing more', () => {
-    // The exception above is only safe while the files it exempts contain no solving of their own. Pinned on
-    // every exempted file rather than the first, so adding an entry cannot smuggle logic in with it.
     for (const entry of SHIM_ENTRIES) {
       expect(existsSync(entry), `${entry} is listed as a shim but does not exist`).toBe(true);
       const code = readFileSync(entry, 'utf8')
@@ -247,16 +231,15 @@ describe('arena independence', () => {
         .join('\n');
       expect(code.length, entry).toBeLessThan(700);
       expect(/\bfor\s*\(|\bwhile\s*\(|\bfunction\b/.test(code), entry).toBe(false);
-      // It must go through the same entry points `optimizer-core.ts` does.
+      // The entry points `optimizer-core.ts` uses.
       expect(code, entry).toContain("from 'lib/mission-optimizer/solver/solve'");
       expect(code, entry).toContain("from 'lib/mission-optimizer/solver/highs'");
     }
   });
 
   it('production never imports the arena', () => {
-    // Widened with the move: production may not reach into `tests/` at all, of which the arena is one part.
+    // Nor anything else in `tests/`.
     const offenders: string[] = [];
-    // Both halves of production: the shared optimizer and what the explorer keeps of its own.
     for (const root of [LIB, APP_LIB]) {
       for (const path of walk(root)) {
         for (const spec of importsOf(readFileSync(path, 'utf8'))) {
@@ -271,24 +254,23 @@ describe('arena independence', () => {
   });
 
   it('the feasibility rule stands alone', () => {
-    // It is the goalpost for C1 and for every k-opt move, so it must not be
-    // reachable from anything a candidate can change.
+    // C1 and every edit of D1 and D2 are judged by it.
     expect(importsOf(readSource('pack-feasibility.ts'))).toEqual([]);
   });
 
   it('the sleep model stands alone', () => {
-    // It decides what a launch costs once the player sleeps, which is as much the goalpost as the packer.
+    // It decides what a launch costs once the player sleeps.
     expect(importsOf(readSource('sleep.ts'))).toEqual([]);
   });
 
   it('the capacity model stands alone', () => {
-    // It decides what a doubled launch yields, which is as much the goalpost as the sleep model.
+    // It decides what a doubled launch yields.
     expect(importsOf(readSource('capacity.ts'))).toEqual([]);
   });
 
   it('the calendar verifier stands alone', () => {
-    // C1 for a sleep-aware problem. Sharing anything with the planner's own verifier (`lib/mission-optimizer/solver/verify.ts`)
-    // or its layout would let a wrong rule pass on both sides at once.
+    // If it shared a rule with the solver's layout or verifier (`lib/mission-optimizer/solver/verify.ts`), an error in
+    // that rule would pass both.
     expect(importsOf(readSource('calendar.ts'))).toEqual([]);
     const code = stripComments(readSource('calendar.ts'));
     expect(/verify|layout|slotFault/.test(code)).toBe(false);

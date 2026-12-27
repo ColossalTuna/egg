@@ -1,3 +1,6 @@
+// SOL-01 and SOL-02: a target whose best expected drops ran to thousands got a tangent grid that started far above
+// zero. Every tangent there is flat, so the MILP saw no loss in dropping the target and returned the empty plan. The
+// plan has to launch. See SPEC.md section 15.
 import { describe, it, expect } from 'vitest';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 import { solveWith } from 'lib/mission-optimizer/solver/solve';
@@ -18,7 +21,7 @@ describe('SOL-02 single saturated target', () => {
       report: true,
     });
   };
-  it('stated input (cap 1000 s, theta 3000) still plans', () => {
+  it('plans when theta is 3000 (cap 1000 s)', () => {
     const res = run(1000);
     expect(res.reported!.jointProbability).toBeGreaterThan(0.99);
   });
@@ -36,7 +39,6 @@ describe('SOL-01 two targets, one saturating', () => {
       ['B', makeNode('B', true)],
     ]);
     const options = [makeOpt(0, 1, [], [['B', 1]]), makeOpt(0, 1.5, [], [['A', 1e-3]])];
-    // slot capacity 10000 s, shared: 30000 s total
     const res = solveWith(
       problem({ options, dag, targets: ['A', 'B'], timeCapacityPerSlot: 10000 }),
       solve,

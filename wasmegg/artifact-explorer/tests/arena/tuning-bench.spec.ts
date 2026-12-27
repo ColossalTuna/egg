@@ -1,5 +1,5 @@
-// Node-budget bench, opt-in via `BENCH`. Not a test: it asserts nothing and prints a table of solve latency and
-// judged log10(joint) per instance per `maxNodes`. See ARENA.md, "Running it".
+// Node-budget bench, skipped unless `BENCH` is set. It asserts nothing: it prints solve latency and judged log10(joint)
+// per instance and `maxNodes`. See ARENA.md, "Running it".
 //
 //   BENCH=1 ARENA_WINDOW=inside BENCH_BASES=600,1200,2400 pnpm exec vitest run tests/arena/tuning-bench.spec.ts
 
@@ -24,9 +24,8 @@ const pad = (s: string | number, n: number) => String(s).padStart(n);
 describe.skipIf(!REQUESTED)(`node budget bench (2x window: ${process.env.ARENA_WINDOW || 'none'})`, () => {
   it('measures latency and quality against maxNodes', async () => {
     const solve = await loadHighs();
-    // Per base, the cell is the solve's latency and judged log10(joint); with a sleep window it is followed by
-    // the candidate's own account of laying the plan out: log10 of what it promised before layout, and the
-    // launches trimmed and demoted on the way. The last lines are each base's means over the instances.
+    // With a sleep window or a pad, a cell also has what the solver reported about laying the plan out, in parentheses:
+    // log10 of the joint before layout, then the launches trimmed (`t`) and demoted (`d`).
     console.log(`\n  seed   window   opts${BASES.map(b => pad(`maxNodes=${b}`, 24)).join('')}`);
     const sums = BASES.map(() => ({ delivered: 0, planned: 0, scored: 0, laidOut: 0, trimmed: 0, demoted: 0 }));
     for (let i = 0; i < COUNT; i++) {

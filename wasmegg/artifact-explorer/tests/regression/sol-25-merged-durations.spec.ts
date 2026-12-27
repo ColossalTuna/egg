@@ -1,3 +1,5 @@
+// SOL-25: two durations that differ in the last bit give the same share of a slot, so their options merge into one
+// group. The group carried one option's time and launched the other. Its time has to be that of the option it launches.
 import { describe, it, expect } from 'vitest';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 import { solveWith } from 'lib/mission-optimizer/solver/solve';
@@ -7,7 +9,7 @@ import { makeNode, makeOpt } from '../unit/spec-helpers';
 
 const solve = await loadHighs();
 const SLOW = 684.0000000000001;
-const S = 1111; // 684 / 1111 === 684.0000000000001 / 1111
+const S = 1111;
 
 function problem(times: number[]) {
   const dag = new Map([['T', makeNode('T', true)]]);
@@ -22,7 +24,7 @@ function problem(times: number[]) {
   };
 }
 
-describe('SOL-25 merge on timeFraction vs exact seconds', () => {
+describe('SOL-25 options merged on their share of a slot', () => {
   for (const times of [
     [SLOW, 684],
     [684, SLOW],
@@ -30,11 +32,10 @@ describe('SOL-25 merge on timeFraction vs exact seconds', () => {
     it(`options ${times.join(' / ')}`, () => {
       const p = problem(times);
       const model = buildModel(p);
-      // Precondition: the two options really do land in one group.
       expect(SLOW / S === 684 / S).toBe(true);
       expect(model.groups.length).toBe(1);
       const grp = model.groups[0];
-      // Exported time == optimized time: the group's seconds are those of the option that receives the launches.
+      // `members[0]` is the option that gets the launches.
       expect(grp.timeSeconds).toBe(p.options[grp.members[0]].actualTime);
 
       const res = solveWith(p, solve, undefined);

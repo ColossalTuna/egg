@@ -1,5 +1,5 @@
-// The judge under a golden egg cap. The cap does not constrain an allocation — missions cost no golden eggs
-// — so nothing would throw if the judge ignored it; each check below is the same allocation under a tighter purse.
+// The judge under a golden egg cap. Missions cost no golden eggs, so a cap never makes an allocation infeasible, and a
+// judge that ignored it would raise no error. Every check scores one allocation under different caps.
 
 import { describe, expect, it } from 'vitest';
 
@@ -14,8 +14,7 @@ const singleDag: RecipeDAG = new Map([
   ['C1', makeNode('C1', true)],
 ]);
 
-// Two targets over a shared ingredient, so the cap has a split to change and
-// not merely a total to shrink.
+// Two targets over a shared ingredient, so the cap can change the split as well as the total.
 const jointDag: RecipeDAG = new Map([
   ['A1', makeNode('A1', false, [['C1', 2]], 0.5)],
   ['A2', makeNode('A2', false, [['C1', 2]], 0.5)],
@@ -31,8 +30,7 @@ function instance(dag: RecipeDAG, targets: string[], owned: number, budget?: Ora
     targets,
     fuelCapacity: 1e9,
     timeCapacityPerSlot: 1e9,
-    // Inventory supplied as base yield, so the allocation is irrelevant and
-    // every difference below is the budget's doing.
+    // Everything comes from the owned stock, so only the budget can make a difference.
     ownedStock: new Map([['C1', owned]]),
     craftBudget: budget,
   } satisfies OracleInstance;
@@ -46,7 +44,7 @@ const prices = (a: number, b: number): ReadonlyMap<string, number> =>
   ]);
 
 describe('the judge under a craft budget', () => {
-  it('scores an uncapped instance exactly as before the cap existed', () => {
+  it('scores an uncapped instance the same as one whose cap is slack', () => {
     // 40 C1 -> 20 B1 -> 10 A1.
     const uncapped = evaluateAllocation(instance(singleDag, ['A1'], 40), alloc);
     expect(uncapped.expectedCrafts).toBeCloseTo(10, 9);
@@ -58,14 +56,13 @@ describe('the judge under a craft budget', () => {
     expect(slack.score).toBeCloseTo(uncapped.score, 12);
   });
 
-  it('buys fewer crafts under a tighter purse, on the exact path', () => {
-    // The full 10 A1 bill 10*100 + 20*25 = 1500.
+  it('buys fewer crafts under a tighter cap, on the exact path', () => {
+    // All 10 A1 cost 10*100 + 20*25 = 1500.
     const inst = instance(singleDag, ['A1'], 40, { capacity: 300, unitPrices: prices(100, 25) });
     const capped = evaluateAllocation(inst, alloc);
     expect(capped.expectedCrafts!).toBeLessThan(10);
     expect(capped.expectedCrafts!).toBeGreaterThan(0);
-    // Whatever split it picks has to be one the purse covers: crafting a's
-    // ingredients is 2 B1 per A1, so the bill is 100a + 25*2a = 150a.
+    // An A1 needs 2 B1, so `a` of them cost 100a + 25*2a = 150a.
     expect(150 * capped.expectedCrafts!).toBeLessThanOrEqual(300 + 1e-6);
   });
 
@@ -93,7 +90,7 @@ describe('the judge under a craft budget', () => {
     expect(tight).toBeLessThan(loose);
   });
 
-  it('applies the cap on the joint Frank-Wolfe path', () => {
+  it('applies the cap on the joint path', () => {
     const jointPrices: ReadonlyMap<string, number> = new Map([
       ['A1', 100],
       ['A2', 100],
@@ -109,8 +106,7 @@ describe('the judge under a craft budget', () => {
   });
 
   it('treats a zero capacity as a real cap when the columns are priced', () => {
-    // Zero means "craft nothing", not "no budget": an implementation that skipped a zero-capacity row
-    // entirely would pass the test below and fail this one.
+    // Zero means no crafts. The last test covers the case where nothing is priced.
     const scored = evaluateAllocation(
       instance(singleDag, ['A1'], 40, { capacity: 0, unitPrices: prices(100, 25) }),
       alloc
@@ -118,7 +114,7 @@ describe('the judge under a craft budget', () => {
     expect(scored.expectedCrafts).toBe(0);
   });
 
-  it('rejects a capacity that could never bind, rather than scoring around it', () => {
+  it('rejects a capacity that is negative or not finite', () => {
     for (const capacity of [-1, NaN, Infinity]) {
       expect(() =>
         evaluateAllocation(instance(singleDag, ['A1'], 40, { capacity, unitPrices: prices(100, 25) }), alloc)
@@ -126,9 +122,7 @@ describe('the judge under a craft budget', () => {
     }
   });
 
-  it('ignores a budget that prices nothing, rather than pinning every craft to zero', () => {
-    // A capacity with no priced column is not a cap of zero: nothing in the
-    // instance is known to cost anything, so nothing can consume the purse.
+  it('ignores a budget that prices nothing', () => {
     const scored = evaluateAllocation(instance(singleDag, ['A1'], 40, { capacity: 0, unitPrices: new Map() }), alloc);
     expect(scored.expectedCrafts).toBeCloseTo(10, 9);
   });

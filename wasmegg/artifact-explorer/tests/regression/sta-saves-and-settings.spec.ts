@@ -1,5 +1,5 @@
-// How a save and the stored settings are read: STA-14, 17, 18, 19, 20, 22, 24, 28 and 29. Where the game's own rule is
-// not known, the spec records what the code does.
+// How a save and the stored settings are read. STA-18, STA-19 and STA-20 record what the code does, because the game's
+// own rule is not known.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ei, fuelTankSizes, MissionType, shipLevelLaunchPointThresholds } from 'lib';
 
@@ -48,7 +48,8 @@ function backupWith(opts: {
   } as unknown as ei.IBackup;
 }
 
-describe('STA-17 launch-point rounding', () => {
+// STA-17: 25 LONG missions at 1.4 points each added up to 34.99999999999999 and missed a threshold of 35.
+describe('STA-17 launch points', () => {
   it('25 LONG Millennium Chicken missions reach level 2 (threshold 35)', () => {
     expect(shipLevelLaunchPointThresholds(Spaceship.MILLENIUM_CHICKEN)[2]).toBe(35);
     const missions = Array.from({ length: 25 }, () => ({
@@ -71,15 +72,16 @@ describe('STA-17 launch-point rounding', () => {
   });
 });
 
+// STA-14: a tank level outside 0 to 7 has no tank size, which left the fuel capacity undefined.
 describe('STA-14 tank level out of range', () => {
-  it('a stored extras.tankLevel of 9 or -1 is not accepted as-is', async () => {
+  it('replaces a stored level of 9 or -1', async () => {
     for (const bad of [9, -1]) {
       ls['/artifact-explorer/_extras'] = JSON.stringify({ craftingLevel: 30, previousCrafts: 0, tankLevel: bad });
       const loaded = store.loadExtras();
       expect(fuelTankSizes[loaded.tankLevel]).toBeDefined();
     }
   });
-  it('a save tankLevel above 7 reads as the largest tank', () => {
+  it('reads a level above 7 in a save as the largest tank', () => {
     store.setPlayerData(backupWith({ tankLevel: 9 }));
     expect(store.effectiveFuelTankCapacity.value).toBe(fuelTankSizes[7]);
   });
@@ -121,8 +123,9 @@ describe('STA-20 tank level and crafting xp source', () => {
   });
 });
 
+// STA-22: a tank array too short to hold the virtue eggs (indices 20 to 24) read as an empty tank.
 describe('STA-22 short virtue tank arrays', () => {
-  it('falls back to the pooled tank on an array too short to hold the virtue eggs', () => {
+  it('fall back to the tank capacity as the fuel budget', () => {
     for (const len of [5, 24]) {
       store.setPlayerData(backupWith({ tankFuels: new Array(len).fill(1e9) }));
       expect(store.playerTankFuels.value).toBeNull();
@@ -135,15 +138,16 @@ describe('STA-22 short virtue tank arrays', () => {
   });
 });
 
-describe('STA-24 fuelByEgg total summation order', () => {
-  it('finalizeSolutions total equals the core order accumulation bit for bit', () => {
+// STA-24: the two totals of fuel burned were added up in different orders and could differ in the last bit.
+describe('STA-24 fuelByEgg total', () => {
+  it('is the same double from finalizeSolutions as from optimizeFull', () => {
     const data = [
       { s: Spaceship.VOYEGGER, rate: 131457.38571428572, k: 7 },
       { s: Spaceship.BCR, rate: 55843.24285714285, k: 9 },
       { s: Spaceship.ATREGGIES, rate: 46546.24285714285, k: 7 },
       { s: Spaceship.CORELLIHEN_CORVETTE, rate: 19136.52857142857, k: 4 },
     ];
-    // As `optimizeFull` accumulates it: count times rate, in allocation order.
+    // As `optimizeFull` adds it up: count times rate, in allocation order.
     let core = 0;
     for (const c of data) core += c.k * c.rate;
     const choiceHistory = data.map(c => ({
@@ -163,8 +167,9 @@ describe('STA-24 fuelByEgg total summation order', () => {
   });
 });
 
+// STA-28: a craft budget that was not a valid number read as no cap.
 describe('STA-28 craft budget capacities', () => {
-  it('rejects a NaN, negative or infinite capacity rather than reading it as no cap', () => {
+  it('rejects a NaN, negative or infinite capacity', () => {
     for (const capacity of [NaN, -1, Infinity]) {
       expect(() =>
         normalizeProblem({ craftBudget: { capacity, unitPrices: new Map() }, fuelCapacity: 1 } as never)
@@ -173,27 +178,28 @@ describe('STA-28 craft budget capacities', () => {
   });
 });
 
+// STA-29: settings stored by an older version. A budget without its amount read as 0, and the old limit per ship must
+// not be read as a budget for the plan.
 describe('STA-29 stored gem budget', () => {
   const stored = (filters: object) => {
     ls['/artifact-explorer/_mission_filters'] = JSON.stringify(filters);
     store.missionFilters.value = store.loadMissionFilters();
   };
-  it('an enabled budget stored without its amount does not become a budget of nothing', () => {
+  it('gives an enabled budget without an amount a positive one', () => {
     stored({ gemBudgetEnabled: true });
     expect(store.effectiveGemBudget.value).toBeGreaterThan(0);
   });
-  it('a price limit per ship saved by an older version is not read as a budget for the whole plan', () => {
+  it('ignores a price limit per ship from an older version', () => {
     stored({ maxGemCostEnabled: true, maxGemCost: 1e24, waitTimeDays: '12d' });
     expect(store.gemCostMode.value).toBe('unlimited');
     expect(store.effectiveGemBudget.value).toBeUndefined();
     expect(store.missionFilters.value).not.toHaveProperty('maxGemCost');
-    // The rest of that record is kept.
     expect(store.missionFilters.value.waitTimeDays).toBe('12d');
   });
 });
 
-// `decodeMessage` returns `toObject(decoded)`, which omits unset fields, so an epic research entry the
-// save stores without a level arrives with `level: undefined` rather than protobuf's default of 0.
+// The save is decoded with `toObject`, which leaves out unset fields, so research stored without a level arrives as
+// `undefined` where protobuf's default is 0.
 describe('epic research entry with no level', () => {
   function backupWithLevellessResearch(eiUserId?: string): ei.IBackup {
     const b = backupWith({});
@@ -202,13 +208,13 @@ describe('epic research entry with no level', () => {
     return b;
   }
 
-  it('reads as level 0 in the effective config, not undefined', () => {
+  it('reads as level 0 in the effective config', () => {
     store.setPlayerData(backupWithLevellessResearch());
     expect(store.effectiveConfig.value.epicResearchFTLLevel).toBe(0);
     expect(store.effectiveConfig.value.epicResearchZerogLevel).toBe(0);
   });
 
-  it('seeds level 0 into the manual config on a first load', () => {
+  it('sets level 0 in the manual config on a first load', () => {
     store.setPlayerData(backupWithLevellessResearch('EI1111111111111111'));
     expect(store.config.value.epicResearchFTLLevel).toBe(0);
     expect(store.config.value.epicResearchZerogLevel).toBe(0);

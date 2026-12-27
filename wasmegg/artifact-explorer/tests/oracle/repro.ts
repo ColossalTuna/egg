@@ -1,7 +1,6 @@
-// Reproduction tool for oracle findings: dumps the exact `optimizeFull` inputs behind a finding, plus the
-// solver's plan and the oracle's (`pnpm repro random-single:1234`). Run under `vitest.config.ts` rather than
-// `vite.config.ts`, because the app config's `base` makes `highs/runtime?url` resolve to a prefixed path the
-// wasm loader cannot open outside a browser.
+// Prints the inputs, the solver's plan and the oracle's plan for one oracle instance: `pnpm repro random-single:1234`.
+// It runs under `vitest.config.ts`, because `vite.config.ts` sets a `base` that prefixes the path of
+// `highs/runtime?url`, and outside a browser the wasm loader cannot open that.
 
 import { optimizeFull } from 'lib/mission-optimizer/optimizer-core';
 import { bruteForceBestJoint } from './enumerate';
@@ -35,7 +34,7 @@ async function main(): Promise<void> {
   console.log(`fuelCapacity: ${inst.fuelCapacity}`);
   console.log(`timeCapacityPerSlot: ${inst.timeCapacityPerSlot} s`);
   console.log(`ownedStock: ${JSON.stringify([...inst.ownedStock])}`);
-  console.log('options (the ONLY missions the solver was offered):');
+  console.log('options (the only missions the solver was offered):');
   for (const o of inst.options) {
     console.log(
       `  ${o.id}: fuel/ship=${o.actualFuel}, time/ship=${o.actualTime}s, ` +
