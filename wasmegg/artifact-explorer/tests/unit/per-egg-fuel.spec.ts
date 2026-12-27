@@ -1,5 +1,4 @@
-// The per-egg fuel budget: budgeting against what is stocked in the tank right now,
-// egg by egg, instead of against what the tank could hold.
+// The per-egg fuel budget: a plan limited by what the tank holds of each egg now, instead of by the size of the tank.
 
 import { describe, it, expect } from 'vitest';
 import { ei, perfectShipsConfig } from 'lib';
@@ -9,15 +8,21 @@ import { enumerateLaunchOptions } from 'lib/mission-optimizer/problem-inputs';
 import { optimize } from './spec-helpers';
 
 const TARGET = 'puzzle-cube-4';
-const HUGE = 1e18;
+const TANK = 500e12;
+const HUGE = 1e18; // more than any plan burns
+
+// Every egg a mission can burn except Humility, whose fuel is free.
+const EGGS = [ei.Egg.CURIOSITY, ei.Egg.INTEGRITY, ei.Egg.RESILIENCE, ei.Egg.KINDNESS];
+
+const DAG = buildRecipeDag([TARGET], 30);
+const MENU = enumerateLaunchOptions(perfectShipsConfig, DAG);
 
 function problemOf(fuelAxes?: { egg: ei.Egg | null; capacity: number }[]) {
-  const dag = buildRecipeDag([TARGET], 30);
   return {
-    options: enumerateLaunchOptions(perfectShipsConfig, dag),
-    dag,
+    options: MENU,
+    dag: DAG,
     targets: [TARGET],
-    fuelCapacity: 500e12,
+    fuelCapacity: TANK,
     fuelAxes,
     timeCapacityPerSlot: 30 * 86400,
     slots: 3,
@@ -25,34 +30,30 @@ function problemOf(fuelAxes?: { egg: ei.Egg | null; capacity: number }[]) {
   };
 }
 
+// One axis per capacity, in the order of `EGGS`.
+const axes = (...capacities: number[]) => capacities.map((capacity, i) => ({ egg: EGGS[i], capacity }));
+
+// A tank with the same amount of every egg.
+const stockOf = (amount: number) => new Map<ei.Egg, number>(EGGS.map(egg => [egg, amount]));
+
 describe('fuel axes', () => {
-  it('defaults to the single aggregate tank budget', () => {
+  it('defaults to one budget for the whole tank', () => {
     const model = buildModel(problemOf());
-    expect(model.fuelAxes).toEqual([{ egg: null, capacity: 500e12 }]);
-    // One entry per axis, and it is the same normalization as before the vectorization.
+    expect(model.fuelAxes).toEqual([{ egg: null, capacity: TANK }]);
     for (const group of model.groups) {
       expect(group.fuelFractions).toHaveLength(1);
       expect(group.fuelFractions[0]).toBeGreaterThanOrEqual(0);
     }
   });
 
-  it('applies the one capacity rule on every axis, not just the tank', () => {
-    // The rule `types.ts` states: no number means no limit, so a capacity that is not a finite
-    // non-negative number has to mean none rather than an unlimited tank nobody stocked.
-    const model = buildModel(
-      problemOf([
-        { egg: ei.Egg.CURIOSITY, capacity: NaN },
-        { egg: ei.Egg.INTEGRITY, capacity: Infinity },
-        { egg: ei.Egg.RESILIENCE, capacity: -1 },
-        { egg: ei.Egg.KINDNESS, capacity: 5e12 },
-      ])
-    );
+  it('reads an unusable capacity as empty on every axis', () => {
+    // No numeric value means "unlimited", Infinity included.
+    const model = buildModel(problemOf(axes(NaN, Infinity, -1, 5e12)));
     expect(model.fuelAxes.map(axis => axis.capacity)).toEqual([0, 0, 0, 5e12]);
   });
 
-  it('reads an empty per-egg list as an empty tank, not as an absent budget', () => {
-    // Reachable: `effectiveFuelByEggCapacity` returns the visit's banked fuel, and a visit that banked
-    // nothing hands over an empty Map. Zero axes would constrain nothing at all.
+  it('reads an empty list of axes as an empty tank', () => {
+    // A visit that arrives with no fuel has an empty list, and a model with no axes would have no fuel limit.
     const model = buildModel(problemOf([]));
     expect(model.fuelAxes).toEqual([{ egg: null, capacity: 0 }]);
     for (const group of model.groups) {
@@ -61,38 +62,20 @@ describe('fuel axes', () => {
   });
 
   it('separates options that cost the same in total but draw on different eggs', () => {
-    const perEgg = buildModel(
-      problemOf([
-        { egg: ei.Egg.CURIOSITY, capacity: HUGE },
-        { egg: ei.Egg.INTEGRITY, capacity: HUGE },
-        { egg: ei.Egg.RESILIENCE, capacity: HUGE },
-        { egg: ei.Egg.KINDNESS, capacity: HUGE },
-      ])
-    );
+    const perEgg = buildModel(problemOf(axes(HUGE, HUGE, HUGE, HUGE)));
     for (const group of perEgg.groups) {
       expect(group.fuelFractions).toHaveLength(4);
     }
-    // Non-binding budgets keep every option the aggregate model had, but the finer key
-    // can only split groups, never merge them.
+    // These budgets drop no option, and grouping by each egg can only split the groups of the one-budget model.
     const aggregate = buildModel(problemOf());
     expect(perEgg.groups.length).toBeGreaterThanOrEqual(aggregate.groups.length);
   });
 
   it('drops options needing more of one egg than the player has', () => {
-    const generous = buildModel(
-      problemOf([
-        { egg: ei.Egg.CURIOSITY, capacity: HUGE },
-        { egg: ei.Egg.INTEGRITY, capacity: HUGE },
-      ])
-    );
-    const starved = buildModel(
-      problemOf([
-        { egg: ei.Egg.CURIOSITY, capacity: HUGE },
-        { egg: ei.Egg.INTEGRITY, capacity: 1 },
-      ])
-    );
+    const generous = buildModel(problemOf(axes(HUGE, HUGE)));
+    const starved = buildModel(problemOf(axes(HUGE, 1)));
     expect(starved.groups.length).toBeLessThan(generous.groups.length);
-    // Nothing surviving charges more than the one unit of integrity available.
+    // Axis 1 is integrity.
     for (const group of starved.groups) {
       expect(group.fuelFractions[1]).toBeLessThanOrEqual(1);
     }
@@ -102,23 +85,14 @@ describe('fuel axes', () => {
 describe('optimizeFull with a per-egg budget', () => {
   const config = {
     desiredArtifactNodeIds: [TARGET],
-    fuelTankCapacity: 500e12,
+    fuelTankCapacity: TANK,
     timeBudgetSeconds: 30 * 86400,
     includeNotEnoughData: false,
   };
 
-  // Humility is stripped by `makeLaunchOption` (problem-inputs.ts), so an empty tank does not
-  // ground the player. It leaves exactly the ships that burn humility alone, which are Chicken
-  // One, Nine and Heavy. Anything needing a budgeted egg is gone.
-  it('an empty tank leaves only the missions that burn nothing budgeted', async () => {
-    const dag = buildRecipeDag([TARGET], 30);
-    const empty = new Map<ei.Egg, number>([
-      [ei.Egg.CURIOSITY, 0],
-      [ei.Egg.INTEGRITY, 0],
-      [ei.Egg.RESILIENCE, 0],
-      [ei.Egg.KINDNESS, 0],
-    ]);
-    const solution = await optimize(config, perfectShipsConfig, dag, new Map(), { fuelByEggCapacity: empty });
+  // Chicken One, Nine and Heavy burn only Humility, which is never budgeted, so they still fly.
+  it('flies only missions that burn no budgeted egg on an empty tank', async () => {
+    const solution = await optimize(config, perfectShipsConfig, DAG, new Map(), { fuelByEggCapacity: stockOf(0) });
     expect(solution.fuelUsed).toBe(0);
     expect(solution.fuelByEgg.size).toBe(0);
     for (const choice of solution.choiceHistory) {
@@ -126,34 +100,20 @@ describe('optimizeFull with a per-egg budget', () => {
     }
   });
 
-  it('a stocked tank binds each egg it reports burning', async () => {
-    const dag = buildRecipeDag([TARGET], 30);
-    const stock = new Map<ei.Egg, number>([
-      [ei.Egg.CURIOSITY, 20e12],
-      [ei.Egg.INTEGRITY, 20e12],
-      [ei.Egg.RESILIENCE, 20e12],
-      [ei.Egg.KINDNESS, 20e12],
-    ]);
-    const solution = await optimize(config, perfectShipsConfig, dag, new Map(), { fuelByEggCapacity: stock });
+  it('burns no more of any egg than is stocked', async () => {
+    const stock = stockOf(20e12);
+    const solution = await optimize(config, perfectShipsConfig, DAG, new Map(), { fuelByEggCapacity: stock });
     expect(solution.choiceHistory.length).toBeGreaterThan(0);
     for (const [egg, used] of solution.fuelByEgg) {
       expect(used).toBeLessThanOrEqual(stock.get(egg)! * (1 + 1e-9));
     }
   });
 
-  it('a tank stocked past every mission cost matches the uncapped plan', async () => {
-    const dag = buildRecipeDag([TARGET], 30);
-    const lavish = new Map<ei.Egg, number>([
-      [ei.Egg.CURIOSITY, HUGE],
-      [ei.Egg.INTEGRITY, HUGE],
-      [ei.Egg.RESILIENCE, HUGE],
-      [ei.Egg.KINDNESS, HUGE],
-    ]);
-    const capped = await optimize(config, perfectShipsConfig, dag, new Map());
-    const perEgg = await optimize({ ...config, fuelTankCapacity: HUGE }, perfectShipsConfig, dag, new Map(), {
-      fuelByEggCapacity: lavish,
+  it('does at least as well with a huge stock of every egg as with a 500T tank', async () => {
+    const tank = await optimize(config, perfectShipsConfig, DAG, new Map());
+    const perEgg = await optimize({ ...config, fuelTankCapacity: HUGE }, perfectShipsConfig, DAG, new Map(), {
+      fuelByEggCapacity: stockOf(HUGE),
     });
-    // Strictly looser budget, so it can never do worse than the 500T tank.
-    expect(perEgg.bestProbability).toBeGreaterThanOrEqual(capped.bestProbability - 1e-9);
+    expect(perEgg.bestProbability).toBeGreaterThanOrEqual(tank.bestProbability - 1e-9);
   });
 });

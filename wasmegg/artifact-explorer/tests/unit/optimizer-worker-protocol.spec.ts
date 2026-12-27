@@ -1,6 +1,5 @@
-// The worker boundary is a structured clone, so this round-trips through a
-// real structuredClone rather than just calling the two converters back to
-// back -- the whole point of the wire format is surviving that step.
+// `postMessage` makes a structured clone of what crosses the worker boundary, so every test here does the same between
+// the two converters.
 
 import { describe, expect, it } from 'vitest';
 import { ei, MissionType } from 'lib';
@@ -33,9 +32,7 @@ function makeChoice(): LaunchSolution {
 
 describe('optimizer worker protocol', () => {
   it('round-trips launch options into the worker', () => {
-    // Distinct ships on purpose: makeOpt hands out one shared fixture ship, so
-    // asserting per-element ship mapping against identical ships would pass
-    // whatever the converters did with the ordering.
+    // Different ships, so that a mix-up of their order shows. `makeOpt` gives every option the same one.
     const options = [
       {
         ...makeOpt(100, 3600, [['tachyon-stone-1', 4]], [['tachyon-deflector-4', 0.01]]),
@@ -55,8 +52,7 @@ describe('optimizer worker protocol', () => {
     expect(received[0].legendaryYieldVector.get('tachyon-deflector-4')).toBe(0.01);
     expect(received[1].supplyVector.get('tachyon-stone-2')).toBe(1.5);
     received.forEach((option, i) => {
-      // optimizeFull copies this straight onto the solution's choiceHistory,
-      // where the presentation layer reads its getters.
+      // `optimizeFull` copies the ship into `choiceHistory`, and the views read its getters.
       expect(option.ship).toBeInstanceOf(MissionType);
       expect(option.ship.shipType).toBe(options[i].ship.shipType);
       expect(option.ship.durationType).toBe(options[i].ship.durationType);
@@ -94,14 +90,13 @@ describe('optimizer worker protocol', () => {
     const [choice] = got.choiceHistory;
     expect(choice.supplyVector.get('tachyon-stone-1')).toBe(2.5);
     expect(choice.actualFuelByEgg.get(ei.Egg.ROCKET_FUEL)).toBe(1234);
-    // The prototype is what a bare clone would lose: the presentation layer
-    // reads these getters, none of which are own properties.
+    // A clone keeps only own properties, and these are getters on the prototype.
     expect(choice.ship).toBeInstanceOf(MissionType);
     expect(choice.ship.shipName).toBe(new MissionType(Spaceship.HENERPRISE, DurationType.EPIC).shipName);
     expect(choice.ship.missionTypeId).toBe(new MissionType(Spaceship.HENERPRISE, DurationType.EPIC).missionTypeId);
   });
 
-  it('carries the event window and each launch’s capacity variant', () => {
+  it("carries the event window and each launch's capacity variant", () => {
     const solution = makeSolution({
       eventWindowSeconds: 7200,
       choiceHistory: [
@@ -114,8 +109,7 @@ describe('optimizer worker protocol', () => {
     expect(got.choiceHistory.map(c => c.variant)).toEqual(['overhang', 'normal']);
   });
 
-  // The timeline names its entries by index, so the wire carries two numbers a launch and no second ship.
-  it('carries each slot’s launches as indices into choiceHistory', () => {
+  it("carries each slot's launches as indices into choiceHistory", () => {
     const launches = [
       { choice: 1, launchAt: 0 },
       { choice: 0, launchAt: 5678 },

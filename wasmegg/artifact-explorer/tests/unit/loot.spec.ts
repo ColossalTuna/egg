@@ -1,8 +1,5 @@
-// Pins for the loot-data accessors. The real loot.json weighs ~80MB and is
-// refreshed by update-loot-data.sh, so these specs swap in a hand-built
-// three-mission dataset: assertions stay exact and don't churn when the live
-// data is re-scraped. Mission and item ids are real ones so that
-// getMissionTypeFromId / getArtifactTierPropsFromId resolve against lib.
+// The loot-data accessors, over a hand-built dataset of three missions, so that refreshing loot.json does not change
+// the expected values. The mission and item ids are real because `lib` looks them up.
 
 import { describe, expect, it, vi } from 'vitest';
 import { ei, getMissionTypeFromId, itemExpectedFullConsumption, targets, type ShipsConfig } from 'lib';
@@ -26,7 +23,6 @@ const Rarity = ei.ArtifactSpec.Rarity;
 const Ship = ei.MissionInfo.Spaceship;
 const Duration = ei.MissionInfo.DurationType;
 
-// Mocking the actual loot data to ensure tests are minimally brittle against updated loot tables
 vi.mock('lib/mission-optimizer/loot-json', async () => {
   const { ei } = await import('lib');
   const Name = ei.ArtifactSpec.Name;
@@ -181,8 +177,7 @@ describe('getMissionLevelLootAverageConsumptionValue', () => {
   });
 
   it('averages consumption value over total drops', () => {
-    // Current lib consumption values: common lunar-totem-1 -> [2 gold, 0 fill],
-    // common gold-meteorite-1 -> [0 gold, 5 fill].
+    // As [gold, fill], a common lunar-totem-1 is worth [2, 0] and a common gold-meteorite-1 [0, 5].
     const store = levelStore(Name.UNKNOWN, 10, [
       { itemId: 'lunar-totem-1', afxId: Name.LUNAR_TOTEM, afxLevel: Level.INFERIOR, counts: [3, 0, 0, 0] },
       { itemId: 'gold-meteorite-1', afxId: Name.GOLD_METEORITE, afxLevel: Level.INFERIOR, counts: [2, 0, 0, 0] },
@@ -204,9 +199,8 @@ describe('getMissionLevelLootAverageConsumptionValue', () => {
 
 describe('getTierLootData', () => {
   it('collects per-level counts, zero-filling levels where the item never dropped', () => {
-    // lunar-totem-1 (quality 0.7) is within chicken-one-short's window and
-    // below henerprise-extended's, but it drops there in the fixture, so the
-    // henerprise store is kept anyway (withinRange || dropped).
+    // lunar-totem-1 is below henerprise-extended's quality range, but it drops there in the fixture, so the mission is
+    // kept.
     const result = getTierLootData('lunar-totem-1', enabledTargets(Name.UNKNOWN));
     expect(result.missions).toEqual([
       {
@@ -233,9 +227,8 @@ describe('getTierLootData', () => {
   });
 
   it("always includes the item's own family target, even when disabled", () => {
-    // With every target disabled (UNKNOWN included), untargeted missions are
-    // filtered out entirely and FTL ships only report the item's own family.
-    // The atreggies store survives on quality range alone, with no levels.
+    // With every target disabled, UNKNOWN included, the untargeted missions go too. The atreggies mission is kept for
+    // its quality range alone, with no levels.
     const result = getTierLootData('lunar-totem-3', enabledTargets());
     expect(result.missions.map(m => [m.missionId, m.targetAfxId, m.levels])).toEqual([
       [
@@ -251,8 +244,7 @@ describe('getTierLootData', () => {
   });
 
   it('omits levels with no data for an enabled target', () => {
-    // henerprise level 1 has no puzzle-cube-targeted records, so the
-    // puzzle-cube store only lists level 0.
+    // Level 1 of the henerprise mission has no records with the puzzle cube as target.
     const result = getTierLootData('lunar-totem-3', enabledTargets(Name.PUZZLE_CUBE));
     expect(result.missions.map(m => [m.missionId, m.targetAfxId, m.levels.length])).toEqual([
       ['henerprise-extended', Name.PUZZLE_CUBE, 1],
@@ -296,9 +288,7 @@ describe('legendary observation counts', () => {
   });
 
   it('does not flag items that cannot drop from missions', () => {
-    // T4 Book of Basan and T4 Tachyon Deflector are craft-only
-    // (available_from_missions is false): zero observations is structural,
-    // not sparse data.
+    // These two can only be crafted, so having no observations says nothing about the data.
     expect(legendaryDataIsSparse('book-of-basan-4')).toBe(false);
     expect(legendaryDataIsSparse('tachyon-deflector-4')).toBe(false);
   });

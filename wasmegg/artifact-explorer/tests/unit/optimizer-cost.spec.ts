@@ -10,7 +10,7 @@ import {
   craftChainCost,
 } from 'lib/mission-optimizer/optimizer-cost';
 import { computeCraftChainTree } from 'lib/mission-optimizer/optimizer-tree';
-import { lt1, lt2, lt3, lt4, makeNode, makeSolution, totemDag } from './spec-helpers';
+import { lt1, lt2, lt3, lt4, makeNode, makeSolution, targetCrafts, totemDag } from './spec-helpers';
 import type { RecipeDAG } from 'lib/mission-optimizer/types';
 
 const Name = ei.ArtifactSpec.Name;
@@ -20,7 +20,7 @@ function paramsOf(nodeId: string) {
   return getArtifactTierPropsFromId(nodeId).recipe!.crafting_price;
 }
 
-// artifactStatus.count is what Inventory reads as `crafted`.
+// `Inventory` reads `artifactStatus.count` as the crafted count.
 function inventoryWithCrafts(crafts: [ei.ArtifactSpec.Level, number][]): Inventory {
   return new Inventory({
     artifactStatus: crafts.map(([level, count]) => ({
@@ -33,7 +33,7 @@ function inventoryWithCrafts(crafts: [ei.ArtifactSpec.Level, number][]): Invento
 }
 
 describe('craftingPriceParamsOf', () => {
-  it('returns the tier’s crafting price params', () => {
+  it("returns the tier's crafting price params", () => {
     expect(craftingPriceParamsOf(lt4)).toBe(paramsOf(lt4));
   });
 });
@@ -57,27 +57,26 @@ describe('previousCraftsOf', () => {
 describe('linearCraftCost', () => {
   const params = paramsOf(lt3);
 
-  it('charges every craft at the player’s next craft price', () => {
+  it("charges every craft at the player's next craft price", () => {
     for (const n of [1, 2, 5, 20]) {
       expect(linearCraftCost(params, 0, n)).toBe(n * singleCraftCost(params, 0));
     }
   });
 
-  it('over-states multiCraftCost past the first craft, never under-states it', () => {
+  it('equals multiCraftCost for one craft and exceeds it for more', () => {
     expect(linearCraftCost(params, 0, 1)).toBe(multiCraftCost(params, 0, 1));
     for (const n of [2, 5, 20]) {
       expect(linearCraftCost(params, 0, n)).toBeGreaterThan(multiCraftCost(params, 0, n));
     }
   });
 
-  it('honours the starting craft index, so a veteran pays less', () => {
+  it('honors the starting craft count, so earlier crafts lower the cost', () => {
     expect(linearCraftCost(params, 30, 4)).toBe(4 * singleCraftCost(params, 30));
     expect(linearCraftCost(params, 30, 4)).toBeLessThan(linearCraftCost(params, 0, 4));
   });
 
   it('is proportional in crafts, so a fraction costs a fraction', () => {
     expect(linearCraftCost(params, 0, 3.4)).toBeCloseTo(3.4 * singleCraftCost(params, 0), 9);
-    // additive, hence no whole-craft boundary to price around
     expect(linearCraftCost(params, 0, 1.4) + linearCraftCost(params, 0, 2)).toBeCloseTo(
       linearCraftCost(params, 0, 3.4),
       9
@@ -102,20 +101,20 @@ describe('linearCraftCost', () => {
 });
 
 describe('craftCostOf', () => {
-  it('prices crafts of a tier seeded with the player’s own craft count', () => {
+  it("prices crafts from the player's own craft count for the tier", () => {
     const inventory = inventoryWithCrafts([[Level.NORMAL, 12]]);
     expect(craftCostOf(lt3, 5, inventory)).toBe(5 * singleCraftCost(paramsOf(lt3), 12));
   });
 
   it('is 0 for an item with no recipe', () => {
-    // T1 totems drop; they are never crafted.
+    // T1 totems are only ever dropped.
     expect(craftingPriceParamsOf(lt1)).toBeNull();
     expect(craftCostOf(lt1, 10, null)).toBe(0);
   });
 });
 
 describe('computePlanCraftingCost', () => {
-  it('prices a multi-tier craft chain against lib’s own cost functions', () => {
+  it("prices every tier of a craft chain with lib's own cost functions", () => {
     const inventory = inventoryWithCrafts([
       [Level.LESSER, 4], // lt2: 4 previous crafts
       [Level.NORMAL, 9], // lt3: 9 previous crafts
@@ -126,31 +125,30 @@ describe('computePlanCraftingCost', () => {
         [lt4, 2],
         [lt3, 6],
         [lt2, 3],
-        [lt1, 0], // leaf, never crafted
+        [lt1, 0],
       ]),
     });
 
     const { total, byNode } = computePlanCraftingCost(solution, inventory);
 
-    // each node's own previous-craft count seeds its own unit price
+    // Each tier has its own count of earlier crafts.
     const expected = {
       [lt4]: 2 * singleCraftCost(paramsOf(lt4), 0),
       [lt3]: 6 * singleCraftCost(paramsOf(lt3), 9),
       [lt2]: 3 * singleCraftCost(paramsOf(lt2), 4),
     };
-    // the leaf is left out entirely, not billed at 0
+    // The leaf has no entry, not even a zero one.
     expect(Object.fromEntries(byNode)).toEqual(expected);
     expect(total).toBe(expected[lt4] + expected[lt3] + expected[lt2]);
   });
 
-  it('prices fractional LP craft counts proportionally, not by rounding', () => {
+  it('prices fractional LP craft counts proportionally', () => {
     const solution = makeSolution({
       recipeDag: totemDag(),
       craftPrimal: new Map([[lt3, 2.5]]),
     });
     const { total } = computePlanCraftingCost(solution, null);
     expect(total).toBeCloseTo(2.5 * singleCraftCost(paramsOf(lt3), 0), 9);
-    // neither floored nor ceiled to a whole craft
     expect(total).toBeGreaterThan(2 * singleCraftCost(paramsOf(lt3), 0));
     expect(total).toBeLessThan(3 * singleCraftCost(paramsOf(lt3), 0));
   });
@@ -169,8 +167,7 @@ describe('craftChainCost', () => {
   });
 
   it('counts a node shared by two branches once', () => {
-    // lt2 and lt3 both consume lt1; the duplicate occurrence carries the same
-    // metrics and must not be billed twice.
+    // lt2 and lt3 both consume lt1, and its duplicate occurrence has the same metrics.
     const solution = makeSolution({
       recipeDag: totemDag(),
       craftPrimal: new Map([
@@ -178,7 +175,7 @@ describe('craftChainCost', () => {
         [lt3, 2],
         [lt2, 1],
       ]),
-      perTarget: [{ nodeId: lt4, expectedCrafts: 1, bestProbability: 0, craftProbability: 0, dropProbability: 0 }],
+      perTarget: [targetCrafts(lt4, 1)],
     });
     const tree = computeCraftChainTree(solution, lt4, null)!;
 
@@ -188,14 +185,13 @@ describe('craftChainCost', () => {
     );
   });
 
-  it('splits a shared craft pool so the target shares sum to the plan bill', () => {
+  it('splits shared crafts so that the target costs add up to the plan cost', () => {
     const dag: RecipeDAG = new Map([
       [lt3, makeNode(lt3, false, [[lt2, 2]])],
       [lt4, makeNode(lt4, false, [[lt2, 2]])],
       [lt2, makeNode(lt2, false, [[lt1, 2]])],
       [lt1, makeNode(lt1, true)],
     ]);
-    const prob = { bestProbability: 0, craftProbability: 0, dropProbability: 0 };
     const solution = makeSolution({
       recipeDag: dag,
       craftPrimal: new Map([
@@ -203,10 +199,7 @@ describe('craftChainCost', () => {
         [lt4, 1],
         [lt2, 4],
       ]),
-      perTarget: [
-        { nodeId: lt3, expectedCrafts: 1, ...prob },
-        { nodeId: lt4, expectedCrafts: 1, ...prob },
-      ],
+      perTarget: [targetCrafts(lt3, 1), targetCrafts(lt4, 1)],
     });
 
     const lt3Cost = craftChainCost(computeCraftChainTree(solution, lt3, null));

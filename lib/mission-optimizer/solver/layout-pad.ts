@@ -209,7 +209,7 @@ function dropForLate(slots: Slots, k: number, late: number, nearFirst: boolean, 
 const totalLength = (lists: readonly (readonly unknown[])[]) => lists.reduce((total, list) => total + list.length, 0);
 
 // A slot's first launch waits for its own fueling, which the MILP charges at the shortest of any class the slot flies
-// (`padLevelsOf` in `milp.ts`). So each slot sends its fastest-fueling launch first, of those doubled or not as its
+// (`padLossesOf` in `milp.ts`). So each slot sends its fastest-fueling launch first, of those doubled or not as its
 // first is, unless that leaves more launches late across the plan. A T+0 launch stays first.
 function sendFastestFirst(slots: Slots, ctx: PadContext): void {
   let lateBefore = totalLength(retime(slots, ctx));

@@ -1,8 +1,7 @@
-// DAGs are hand-built over the real lunar totem tier chain, since the
-// builders resolve names and icons through getArtifactTierPropsFromId.
+// The recipe, inventory and craft-chain trees of the card, over hand-built DAGs of the lunar totem tiers.
 
 import { describe, expect, it } from 'vitest';
-import { ei, getArtifactTierPropsFromId, Inventory, singleCraftCost } from 'lib';
+import { getArtifactTierPropsFromId, singleCraftCost } from 'lib';
 
 import {
   buildRecipeTree,
@@ -10,26 +9,23 @@ import {
   computeCraftChainTree,
   computeInventoryTree,
 } from 'lib/mission-optimizer/optimizer-tree';
-import { lt1, lt2, lt3, lt4, makeNode, makeSolution, totemDag } from './spec-helpers';
+import { lt1, lt2, lt3, lt4, makeNode, makeSolution, targetCrafts, totemDag, totemInventory } from './spec-helpers';
 import type { RecipeDAG } from 'lib/mission-optimizer/types';
 
-const Name = ei.ArtifactSpec.Name;
-const Level = ei.ArtifactSpec.Level;
-const Rarity = ei.ArtifactSpec.Rarity;
-
-// 4 common + 1 legendary T1 totems, 2 rare T2 totems.
-function totemInventory(): Inventory {
-  return new Inventory({
-    inventoryItems: [
-      { artifact: { spec: { name: Name.LUNAR_TOTEM, level: Level.INFERIOR, rarity: Rarity.COMMON } }, quantity: 4 },
-      { artifact: { spec: { name: Name.LUNAR_TOTEM, level: Level.INFERIOR, rarity: Rarity.LEGENDARY } }, quantity: 1 },
-      { artifact: { spec: { name: Name.LUNAR_TOTEM, level: Level.LESSER, rarity: Rarity.RARE } }, quantity: 2 },
-    ],
-  });
+// Two targets that share a leaf: lt3 = 3x lt1 and lt2 = 2x lt1.
+function sharedLeafDag(): RecipeDAG {
+  return new Map([
+    [lt3, makeNode(lt3, false, [[lt1, 3]])],
+    [lt2, makeNode(lt2, false, [[lt1, 2]])],
+    [lt1, makeNode(lt1, true)],
+  ]);
 }
 
-// The unit price straight from lib, so the tree's cost metric is never checked against a number this file
-// made up: every craft at the player's next craft price, matching the golden egg cap's own pricing.
+function childOf<T extends { nodeId: string; children: T[] }>(tree: T, nodeId: string): T {
+  return tree.children.find(child => child.nodeId === nodeId)!;
+}
+
+// Every craft at the price of the player's next one, as the golden egg cap counts it.
 function libCost(nodeId: string, previousCrafts: number, crafts: number): number {
   const params = getArtifactTierPropsFromId(nodeId).recipe!.crafting_price;
   return crafts * singleCraftCost(params, previousCrafts);
@@ -42,14 +38,14 @@ describe('computeCanonicalOccurrence', () => {
     expect(Object.fromEntries(canonicalParent)).toEqual({ [lt4]: null, [lt3]: lt4, [lt2]: lt4, [lt1]: lt3 });
   });
 
-  it('breaks depth ties deterministically by BFS dequeue order (first parent wins)', () => {
+  it('reaches a node through its first parent when two are at the same depth', () => {
     const { canonicalParent } = computeCanonicalOccurrence(lt4, totemDag());
     expect(canonicalParent.get(lt1)).toBe(lt3);
   });
 });
 
 describe('buildRecipeTree', () => {
-  it('expands the canonical occurrence of a shared leaf and dims the duplicate, without recursing into it', () => {
+  it('expands a shared leaf once and marks its second occurrence as a duplicate without children', () => {
     const dag = totemDag();
     const canonical = computeCanonicalOccurrence(lt4, dag);
     const tree = buildRecipeTree(lt4, dag, canonical, nodeId => ({ id: nodeId }))!;
@@ -87,14 +83,14 @@ describe('buildRecipeTree', () => {
 });
 
 describe('computeInventoryTree', () => {
-  it('still builds the tree with zero-valued metrics when there is no player inventory', () => {
+  it('builds the tree with zero counts when there is no player inventory', () => {
     const tree = computeInventoryTree(lt4, totemDag(), null)!;
     expect(tree).not.toBeNull();
     expect(tree.metrics).toEqual({ have: 0 });
     expect(tree.children.every(c => c.metrics.have === 0)).toBe(true);
   });
 
-  it('walks the DAG, summing owned counts across rarities, root included', () => {
+  it('sums the owned counts over all rarities for every node, root included', () => {
     const tree = computeInventoryTree(lt4, totemDag(), totemInventory())!;
     const flat = new Map<string, { depth: number; qty: number; dup: boolean; have: number }>();
     const walk = (n: typeof tree, key: string) => {
@@ -120,16 +116,16 @@ describe('computeInventoryTree', () => {
     expect(flat.get(`${lt4}>${lt3}`)).toEqual({ depth: 1, qty: 2, dup: false, have: 0 });
     expect(flat.get(`${lt4}>${lt2}`)).toEqual({ depth: 1, qty: 1, dup: false, have: 2 });
     expect(flat.get(`${lt4}>${lt3}>${lt1}`)).toEqual({ depth: 2, qty: 3, dup: false, have: 5 });
-    // canonical occurrence is via lt3, so this one is dimmed
+    // lt1 is expanded under lt3, so this one is the duplicate.
     expect(flat.get(`${lt4}>${lt2}>${lt1}`)).toEqual({ depth: 2, qty: 2, dup: true, have: 5 });
   });
 });
 
 describe('computeCraftChainTree', () => {
-  it('breaks down owned/dropped/crafted/consumed per node, root included', () => {
+  it('gives owned, dropped, crafted and consumed per node, root included', () => {
     const solution = makeSolution({
       recipeDag: totemDag(),
-      // 2 root crafts eat 4x lt3 + 2x lt2; 4 lt3 crafts eat 12x lt1
+      // 2 lt4 crafts consume 4 lt3 and 2 lt2, and 4 lt3 crafts consume 12 lt1.
       craftPrimal: new Map([
         [lt4, 2],
         [lt3, 4],
@@ -149,7 +145,6 @@ describe('computeCraftChainTree', () => {
     expect(tree.nodeId).toBe(lt4);
     expect(tree.depth).toBe(0);
     expect(tree.isDuplicate).toBe(false);
-    // never consumed (it's the final target), never dropped/ownedStock-tracked
     expect(tree.metrics).toEqual({
       ownedShare: 0,
       droppedShare: 0,
@@ -158,7 +153,7 @@ describe('computeCraftChainTree', () => {
       goldenEggCost: libCost(lt4, 0, 2),
     });
 
-    const lt3Node = tree.children.find(c => c.nodeId === lt3)!;
+    const lt3Node = childOf(tree, lt3);
     expect(lt3Node.qty).toBe(2);
     expect(lt3Node.isDuplicate).toBe(false);
     expect(lt3Node.metrics).toEqual({
@@ -169,11 +164,11 @@ describe('computeCraftChainTree', () => {
       goldenEggCost: libCost(lt3, 0, 4),
     });
 
-    const lt2Node = tree.children.find(c => c.nodeId === lt2)!;
+    const lt2Node = childOf(tree, lt2);
     expect(lt2Node.qty).toBe(1);
     expect(lt2Node.isDuplicate).toBe(false);
-    // ownedStock exceeds finalYield here; dropped clamps to 0
-    // nothing crafted, so nothing billed
+    // More lt2 is owned than the plan's supply, so the dropped share is clamped to 0. Nothing is crafted, so it costs
+    // nothing.
     expect(lt2Node.metrics).toEqual({
       ownedShare: 2,
       droppedShare: 0,
@@ -185,7 +180,6 @@ describe('computeCraftChainTree', () => {
     const lt1ViaLt3 = lt3Node.children[0];
     expect(lt1ViaLt3.nodeId).toBe(lt1);
     expect(lt1ViaLt3.isDuplicate).toBe(false);
-    // lt1 is a leaf: no recipe, no price
     expect(lt1ViaLt3.metrics).toEqual({
       ownedShare: 5,
       droppedShare: 12,
@@ -201,136 +195,95 @@ describe('computeCraftChainTree', () => {
     expect(lt1ViaLt2.metrics).toEqual(lt1ViaLt3.metrics);
   });
 
-  it('splits a shared component across targets in proportion to demand (multi-target)', () => {
-    // The LP crafts lt1's supply once; each target's breakdown must show only
-    // its demand-weighted slice, and the slices must sum back to the pool.
-    const dag: RecipeDAG = new Map([
-      [lt3, makeNode(lt3, false, [[lt1, 3]])],
-      [lt2, makeNode(lt2, false, [[lt1, 2]])],
-      [lt1, makeNode(lt1, true)],
-    ]);
-    const prob = { bestProbability: 0, craftProbability: 0, dropProbability: 0 };
-    // demand for lt1: lt3 wants 2*3=6, lt2 wants 5*2=10, total 16.
+  it('splits a shared ingredient between targets in proportion to demand', () => {
+    // Demand for lt1: 2*3 = 6 from lt3 and 5*2 = 10 from lt2, 16 in all.
     const solution = makeSolution({
-      recipeDag: dag,
+      recipeDag: sharedLeafDag(),
       craftPrimal: new Map([
         [lt3, 2],
         [lt2, 5],
       ]),
       supplyByItem: new Map([[lt1, 16]]),
-      perTarget: [
-        { nodeId: lt3, expectedCrafts: 2, ...prob },
-        { nodeId: lt2, expectedCrafts: 5, ...prob },
-      ],
+      perTarget: [targetCrafts(lt3, 2), targetCrafts(lt2, 5)],
     });
 
     const lt3Tree = computeCraftChainTree(solution, lt3, null)!;
-    expect(lt3Tree.metrics.craftedShare).toBe(2); // nothing else consumes lt3, so its share of its own pool is whole
-    const lt1ViaLt3 = lt3Tree.children.find(c => c.nodeId === lt1)!;
-    // lt3's share of lt1 is 6/16 = 0.375
+    expect(lt3Tree.metrics.craftedShare).toBe(2);
+    const lt1ViaLt3 = childOf(lt3Tree, lt1);
     expect(lt1ViaLt3.metrics.consumedShare).toBeCloseTo(6, 9);
     expect(lt1ViaLt3.metrics.droppedShare).toBeCloseTo(6, 9);
 
     const lt2Tree = computeCraftChainTree(solution, lt2, null)!;
     expect(lt2Tree.metrics.craftedShare).toBe(5);
-    const lt1ViaLt2 = lt2Tree.children.find(c => c.nodeId === lt1)!;
-    // lt2's share of lt1 is 10/16 = 0.625
+    const lt1ViaLt2 = childOf(lt2Tree, lt1);
     expect(lt1ViaLt2.metrics.consumedShare).toBeCloseTo(10, 9);
     expect(lt1ViaLt2.metrics.droppedShare).toBeCloseTo(10, 9);
 
-    // The per-target slices reconstitute the pooled totals.
+    // The shares add up to the plan's totals.
     expect(lt1ViaLt3.metrics.consumedShare + lt1ViaLt2.metrics.consumedShare).toBeCloseTo(16, 9);
     expect(lt1ViaLt3.metrics.droppedShare + lt1ViaLt2.metrics.droppedShare).toBeCloseTo(16, 9);
   });
 
-  it('splits owned stock by the same share, so the coverage check stays consistent', () => {
-    // Owned stock is scaled too: leaving it whole would let both targets claim
-    // all 5 lt1 and read as covered under each.
-    const dag: RecipeDAG = new Map([
-      [lt3, makeNode(lt3, false, [[lt1, 3]])],
-      [lt2, makeNode(lt2, false, [[lt1, 2]])],
-      [lt1, makeNode(lt1, true)],
-    ]);
-    const prob = { bestProbability: 0, craftProbability: 0, dropProbability: 0 };
+  it('splits owned stock by the same shares', () => {
+    // Unsplit, both targets would seem to own all 5 lt1.
     const solution = makeSolution({
-      recipeDag: dag,
+      recipeDag: sharedLeafDag(),
       craftPrimal: new Map([
         [lt3, 2],
         [lt2, 5],
       ]),
-      perTarget: [
-        { nodeId: lt3, expectedCrafts: 2, ...prob },
-        { nodeId: lt2, expectedCrafts: 5, ...prob },
-      ],
+      perTarget: [targetCrafts(lt3, 2), targetCrafts(lt2, 5)],
     });
 
-    const ownedViaLt3 = computeCraftChainTree(solution, lt3, totemInventory())!.children.find(c => c.nodeId === lt1)!
-      .metrics.ownedShare;
-    const ownedViaLt2 = computeCraftChainTree(solution, lt2, totemInventory())!.children.find(c => c.nodeId === lt1)!
-      .metrics.ownedShare;
+    const ownedVia = (target: string) =>
+      childOf(computeCraftChainTree(solution, target, totemInventory())!, lt1).metrics.ownedShare;
+    const ownedViaLt3 = ownedVia(lt3);
+    const ownedViaLt2 = ownedVia(lt2);
 
     expect(ownedViaLt3).toBeCloseTo(5 * (6 / 16), 9);
     expect(ownedViaLt2).toBeCloseTo(5 * (10 / 16), 9);
     expect(ownedViaLt3 + ownedViaLt2).toBeCloseTo(5, 9);
   });
 
-  it('partitions a target that is also an ingredient of another target', () => {
-    // lt3 is selected *and* consumed by lt4. Its pooled crafts and its bill have to split
-    // between the two trees: giving lt3's own tree the whole pool and lt4's tree a demand
-    // share of it again put the craft-chain subtotals past the plan's real crafting cost.
+  it('splits a target that is also an ingredient of another target', () => {
+    // lt3 is a target, and lt4 consumes it. Its crafts and their cost are split between the two trees, so that the
+    // costs of the trees add up to what the plan spends.
     const dag: RecipeDAG = new Map([
       [lt4, makeNode(lt4, false, [[lt3, 2]])],
       [lt3, makeNode(lt3, false, [[lt1, 3]])],
       [lt1, makeNode(lt1, true)],
     ]);
-    const prob = { bestProbability: 0, craftProbability: 0, dropProbability: 0 };
-    // Demand for lt3: lt4 wants 3*2 = 6, lt3 wants 2 for itself, total 8.
+    // Demand for lt3: 3*2 = 6 from lt4 and 2 for itself, 8 in all.
     const solution = makeSolution({
       recipeDag: dag,
       craftPrimal: new Map([
         [lt4, 3],
         [lt3, 8],
       ]),
-      perTarget: [
-        { nodeId: lt4, expectedCrafts: 3, ...prob },
-        { nodeId: lt3, expectedCrafts: 2, ...prob },
-      ],
+      perTarget: [targetCrafts(lt4, 3), targetCrafts(lt3, 2)],
     });
 
-    const lt3ViaLt4 = computeCraftChainTree(solution, lt4, null)!.children.find(c => c.nodeId === lt3)!;
+    const lt3ViaLt4 = childOf(computeCraftChainTree(solution, lt4, null)!, lt3);
     const lt3Root = computeCraftChainTree(solution, lt3, null)!;
     expect(lt3ViaLt4.metrics.craftedShare).toBeCloseTo(8 * (6 / 8), 9);
     expect(lt3Root.metrics.craftedShare).toBeCloseTo(8 * (2 / 8), 9);
 
-    // The whole point: the two slices reconstitute the pool instead of over-drawing it, so the
-    // per-tree bills sum to what the plan actually spends on lt3.
     expect(lt3ViaLt4.metrics.craftedShare + lt3Root.metrics.craftedShare).toBeCloseTo(8, 9);
     expect(lt3ViaLt4.metrics.goldenEggCost + lt3Root.metrics.goldenEggCost).toBeCloseTo(libCost(lt3, 0, 8), 9);
 
-    // An uncontested target still keeps its own pool whole.
+    // Nothing consumes lt4, so its tree has all of its crafts.
     expect(computeCraftChainTree(solution, lt4, null)!.metrics.craftedShare).toBe(3);
   });
 
-  it('falls back to an even split when no target demands the node', () => {
-    // No demand at all: attribution has no signal, so it splits evenly rather
-    // than hand each tree the full pool.
-    const dag: RecipeDAG = new Map([
-      [lt3, makeNode(lt3, false, [[lt1, 3]])],
-      [lt2, makeNode(lt2, false, [[lt1, 2]])],
-      [lt1, makeNode(lt1, true)],
-    ]);
-    const prob = { bestProbability: 0, craftProbability: 0, dropProbability: 0 };
+  it('splits evenly when no target demands the ingredient', () => {
     const solution = makeSolution({
-      recipeDag: dag,
+      recipeDag: sharedLeafDag(),
       supplyByItem: new Map([[lt1, 8]]),
-      perTarget: [
-        { nodeId: lt3, expectedCrafts: 0, ...prob },
-        { nodeId: lt2, expectedCrafts: 0, ...prob },
-      ],
+      perTarget: [targetCrafts(lt3, 0), targetCrafts(lt2, 0)],
     });
 
-    const lt1ViaLt3 = computeCraftChainTree(solution, lt3, null)!.children.find(c => c.nodeId === lt1)!;
-    const lt1ViaLt2 = computeCraftChainTree(solution, lt2, null)!.children.find(c => c.nodeId === lt1)!;
+    const lt1ViaLt3 = childOf(computeCraftChainTree(solution, lt3, null)!, lt1);
+    const lt1ViaLt2 = childOf(computeCraftChainTree(solution, lt2, null)!, lt1);
     expect(lt1ViaLt3.metrics.droppedShare).toBeCloseTo(4, 9);
     expect(lt1ViaLt2.metrics.droppedShare).toBeCloseTo(4, 9);
     expect(lt1ViaLt3.metrics.droppedShare + lt1ViaLt2.metrics.droppedShare).toBeCloseTo(8, 9);
@@ -346,7 +299,7 @@ describe('computeCraftChainTree', () => {
   });
 });
 
-describe('every builder survives a malformed DAG', () => {
+describe('every builder handles a malformed DAG', () => {
   // lt2 names an ingredient the DAG does not contain.
   const missingChild: RecipeDAG = new Map([
     [
