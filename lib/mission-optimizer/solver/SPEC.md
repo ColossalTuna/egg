@@ -433,8 +433,8 @@ The rows do not close the gap. No single `q` catches a mix such as several mid-l
 short ones, and the `m - 1` term leaves a one-night ship's waking hours to the slot row. The layout makes the plan fit;
 the rows leave it less to trim.
 
-**Layout** (`layOutSlot`, in `layout-slot.ts`). The MILP says how many launches of each class a slot flies, and the layout says when. It
-treats each overnight launch as a **connector** between two days. The connector's
+**Layout** (`layOutSlot`, in `layout-slot.ts`). The MILP says how many launches of each class a slot flies, and the
+layout says when. It treats each overnight launch as a **connector** between two days. The connector's
 `flex = waking seconds - (nights - 1) W` splits into a **head**, flown before bed on the day it leaves, and a landing
 after wake-up on the day it lands. The connectors cut the slot into **segments**, one waking window each, that hold the
 daytime launches.
@@ -814,10 +814,10 @@ this section is guarded. `tests/unit/wake-offset.spec.ts` holds the model, the m
 
 The short first window defeats three of the layout's habits, so with an offset it has three more:
 
-- **More connector orders** (`standingConnectors`). The busy block acts like a landing of `x` into the first segment, which
-  calls for a short take-off, but the usual order puts the largest flex first. A slot of long overnight ships that does
-  fit can then fail to stand and lose ship after ship. So two orders that start from the smallest flex are tried when
-  the usual one does not stand.
+- **More connector orders** (`standingConnectors`). The busy block acts like a landing of `x` into the first segment,
+  which calls for a short take-off, but the usual order puts the largest flex first. A slot of long overnight ships that
+  does fit can then fail to stand and lose ship after ship. So two orders that start from the smallest flex are tried
+  when the usual one does not stand.
 - **Leftovers at the front.** A daytime launch that no segment could place may still go up at the plan's start and fly
   on into the night. Re-timing alone only appends, so leftovers are tried at the front first. A 1x launch goes there
   only on a slot without a doubled launch, which it would push out of the 2x window.
@@ -915,10 +915,10 @@ at once.
 
 ### The pad stage
 
-The layout places launches as if fueling took no time. `schedulePad` (`pad.ts`, called from `layout-pad.ts`) then re-times the whole calendar. Each
-slot keeps its order. Each launch goes up at the first instant when its slot is free, the pad has fueled it and the
-player is awake, or in the start chain. So the times keep the pad rule, the sleep rule and every slot's blocks by
-construction.
+The layout places launches as if fueling took no time. `schedulePad` (`pad.ts`, called from `layout-pad.ts`) then
+re-times the whole calendar. Each slot keeps its order. Each launch goes up at the first instant when its slot is free,
+the pad has fueled it and the player is awake, or in the start chain. So the times keep the pad rule, the sleep rule and
+every slot's blocks by construction.
 
 What the pad pushes too late has to be repaired:
 
