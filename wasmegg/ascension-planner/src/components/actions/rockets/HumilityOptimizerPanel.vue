@@ -334,11 +334,6 @@
                   </span>
                 </div>
                 <p v-if="stageError" class="text-[11px] text-red-600">{{ stageError }}</p>
-                <p v-if="inPlan && missionsStore.drift.length > 0" class="text-[11px] text-red-600 leading-normal">
-                  The optimizer and this planner disagree on how much fuel these ships burn from
-                  {{ missionsStore.drift.map(d => VIRTUE_EGG_NAMES[d.egg]).join(', ') }}. The plan uses this planner's
-                  amounts.
-                </p>
               </div>
 
               <details class="border-t border-gray-100 pt-2">
@@ -378,9 +373,6 @@ import { fuelTankSizes, iconURL } from 'lib';
 import { finalizeSolutions, formatProbabilityForDisplay, solutionView } from 'lib/mission-optimizer';
 import { createOptimizerClient, type OptimizerClient } from 'lib/mission-optimizer/optimizer-client';
 import { EFFORT_LEVELS, EFFORT_META } from 'lib/mission-optimizer/effort';
-import { gemBudgetFor, PlanSaveError } from 'lib/mission-optimizer/plan/read';
-import { projectSolvedVisit } from 'lib/mission-optimizer/plan/write';
-import { NON_HUMILITY_EGG_IDS } from 'lib/mission-optimizer/plan/schema';
 import { scheduleArgsOf } from 'lib/mission-optimizer/schedule-settings';
 import { getSimulationContext } from 'lib/planners/engine/adapter';
 import { fuelForLaunches } from 'lib/planners/rockets/launches';
@@ -395,18 +387,20 @@ import { useHumilityMissionsStore } from '@/stores/humilityMissions';
 import { useHumilityOptimizerStore } from '@/stores/humilityOptimizer';
 import { useInitialStateStore } from '@/stores/initialState';
 import { formatDuration, formatNumber } from '@/lib/format';
-import { resolveLaunches } from '@/lib/humilityMissions';
 import { humilitySourceTag, previewLaunchDurations } from '@/lib/humilityMissionsStage';
 import {
   currentHumilityVisit,
+  DamagedPlanError,
   durationSeconds,
+  gemBudgetFor,
   gemBudgetToAsk,
+  NON_HUMILITY_EGG_IDS,
   type CurrentVisit,
   type FuelBudget,
   type GemLimit,
   type OptimizerVisitSettings,
 } from '@/lib/humilityOptimizer';
-import { buildRequest } from '@/lib/humilityOptimizerEngine';
+import { buildRequest, projectSolvedVisit } from '@/lib/humilityOptimizerEngine';
 import { VIRTUE_EGG_NAMES, type LaunchMissionEntry, type VirtueEgg } from '@/types';
 
 const DURATION_PRESETS = ['1d', '3d', '7d', '14d'];
@@ -438,7 +432,7 @@ const reading = computed<{ current: CurrentVisit | null; error: string }>(() => 
     );
     return { current, error: '' };
   } catch (err) {
-    if (!(err instanceof PlanSaveError)) throw err;
+    if (!(err instanceof DamagedPlanError)) throw err;
     return { current: null, error: `The optimizer cannot read this plan: ${err.message}` };
   }
 });
@@ -589,7 +583,7 @@ const projected = computed(() => {
   const visit = current.value?.visit;
   return visit && shown.value ? projectSolvedVisit({ visit, solution: shown.value.solution }) : null;
 });
-const launches = computed(() => (projected.value ? resolveLaunches(projected.value) : []));
+const launches = computed(() => projected.value?.launches ?? []);
 const totalShips = computed(() => launches.value.reduce((sum, launch) => sum + launch.count, 0));
 
 // From this planner's fuel table, which is what the plan charges.

@@ -3,84 +3,34 @@
 
 import type { Action, VirtueEgg } from '@/types';
 import { VIRTUE_EGGS } from '@/types';
-import { Spaceship, DurationType, FUEL_REQUIREMENTS } from '@/lib/missions';
 import { type Launch, launchEntries } from 'lib/planners/rockets/launches';
 import { scheduleMissions, type ScheduleResult } from 'lib/planners/rockets/scheduler';
-import type { HumilityMissionsVisit } from 'lib/mission-optimizer/plan/schema';
-
-export type { HumilityMissionsVisit };
 
 export class HumilityMissionsError extends Error {}
 
-/** Ship names match the protobuf's. The type check rejects a ship number, which the enum maps back to a name. */
-function shipFromName(name: string): Spaceship {
-  const ship = (Spaceship as unknown as Record<string, number | undefined>)[name];
-  if (typeof ship !== 'number') throw new HumilityMissionsError(`Unknown ship "${name}".`);
-  return ship as Spaceship;
-}
-
-/** Durations are matched by name because the numbers differ: 3 is EPIC here and TUTORIAL in the protobuf. */
-const DURATION_BY_NAME: Record<string, DurationType | undefined> = {
-  SHORT: DurationType.SHORT,
-  LONG: DurationType.LONG,
-  EPIC: DurationType.EPIC,
-};
-
-function durationFromName(name: string): DurationType {
-  const duration = DURATION_BY_NAME[name];
-  if (duration === undefined) throw new HumilityMissionsError(`Unsupported mission duration "${name}".`);
-  return duration;
-}
-
-export interface ResolvedLaunch extends Launch {
+export interface VisitLaunch extends Launch {
   targetAfxId: number;
   // Launched inside a 2x mission capacity event. Only shown to the player: this planner does not model what missions
   // bring home.
   doubled?: true;
 }
 
-export function resolveLaunches(visit: HumilityMissionsVisit): ResolvedLaunch[] {
-  return visit.launches.map(({ ship: shipName, duration: durationName, targetAfxId, count, doubled }) => {
-    if (!Number.isSafeInteger(count) || count <= 0) {
-      throw new HumilityMissionsError(`Visit "${visit.label}" has a launch with an invalid count: ${count}.`);
-    }
-    const ship = shipFromName(shipName);
-    const duration = durationFromName(durationName);
-    if (!Array.isArray(FUEL_REQUIREMENTS[ship]?.[duration])) {
-      throw new HumilityMissionsError(`Unsupported mission ${shipName} / ${durationName}.`);
-    }
-    return { ship, duration, targetAfxId, count, ...(doubled && { doubled: true as const }) };
-  });
-}
-
-export interface FuelDrift {
-  egg: VirtueEgg;
-  ours: number;
-  theirs: number;
-}
-
-/** Relative. */
-const FUEL_DRIFT_TOLERANCE = 1e-3;
-
-/** The eggs for which this app's fuel table and the optimizer's disagree on what the visit burns. */
-export function fuelDrift(visit: HumilityMissionsVisit, ours: Record<VirtueEgg, number>): FuelDrift[] {
-  const drift: FuelDrift[] = [];
-  for (const egg of VIRTUE_EGGS) {
-    if (egg === 'humility') continue; // the optimizer never charges it
-    const theirs = visit.fuelRequired[egg];
-    if (theirs === undefined) continue;
-    const scale = Math.max(Math.abs(ours[egg]), Math.abs(theirs), 1);
-    if (Math.abs(ours[egg] - theirs) / scale > FUEL_DRIFT_TOLERANCE) {
-      drift.push({ egg, ours: ours[egg], theirs });
-    }
-  }
-  return drift;
+export interface HumilityMissionsVisit {
+  visitId: string; // see `HumilityVisitRun`
+  label: string;
+  /** At most one per ship, duration, target and capacity. */
+  launches: VisitLaunch[];
+  /** How long the plan waits the visit out, in wall-clock seconds, nights included. */
+  makespanSeconds: number;
+  /** Gems for every launch together. */
+  gemCost: number;
 }
 
 /** A run of consecutive actions on Humility. */
 export interface HumilityVisitRun {
-  /** The id of the run's first action. The optimizer's plan reader identifies a visit the same way. */
+  /** The id of the run's first action: a shift, or the `start_ascension` of a plan that starts on Humility. */
   visitId: string;
+  startIndex: number;
   /** Index of the run's last action. */
   endIndex: number;
 }
@@ -91,7 +41,7 @@ export function humilityVisitRuns(actions: readonly Action[]): HumilityVisitRun[
     if (action.endState?.currentEgg !== 'humility') return;
     const current = runs[runs.length - 1];
     if (current && current.endIndex === index - 1) current.endIndex = index;
-    else runs.push({ visitId: action.id, endIndex: index });
+    else runs.push({ visitId: action.id, startIndex: index, endIndex: index });
   });
   return runs;
 }
@@ -123,6 +73,6 @@ export function fuelShortfalls(
 }
 
 /** The launches packed greedily into the mission slots, at the plan's FTL level. */
-export function launchSchedule(launches: readonly ResolvedLaunch[], ftlLevel: number): ScheduleResult {
+export function launchSchedule(launches: readonly VisitLaunch[], ftlLevel: number): ScheduleResult {
   return scheduleMissions(launchEntries(launches, ftlLevel));
 }

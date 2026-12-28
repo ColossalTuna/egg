@@ -107,9 +107,6 @@ const IMPLEMENTATION = [
   'optimizer-views.ts',
   'optimizer-worker-protocol.ts',
   'optimizer.worker.ts',
-  'plan/read.ts',
-  'plan/schema.ts',
-  'plan/write.ts',
   'schedule-settings.ts',
   'sleep.ts', // the sleep variants and budgets; the arena has its own `sleep.ts`
   'solver/days.ts',

@@ -3,11 +3,9 @@
 import { ei } from 'lib';
 
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
 
 import type { CalculationsSnapshot } from '@/types';
-import { fuelDrift, resolveLaunches, type FuelDrift, type HumilityMissionsVisit } from '@/lib/humilityMissions';
-import { fuelForLaunches } from 'lib/planners/rockets/launches';
+import type { HumilityMissionsVisit } from '@/lib/humilityMissions';
 import { stageHumilityVisit, type StageOptions } from '@/lib/humilityMissionsStage';
 import { createBaseEngineState, getSimulationContext } from 'lib/planners/engine/adapter';
 import { useActionsStore } from './actions';
@@ -15,13 +13,6 @@ import { useInitialStateStore } from './initialState';
 import { computeSnapshot } from 'lib/planners/engine/compute';
 
 export const useHumilityMissionsStore = defineStore('humilityMissions', () => {
-  // The eggs on whose fuel this planner and the optimizer disagree, for the visit staged last.
-  const drift = ref<FuelDrift[]>([]);
-
-  function clear() {
-    drift.value = [];
-  }
-
   async function stage(visit: HumilityMissionsVisit, options: StageOptions = {}) {
     const actionsStore = useActionsStore();
     const base = createBaseEngineState(actionsStore._initialSnapshot);
@@ -42,8 +33,7 @@ export const useHumilityMissionsStore = defineStore('humilityMissions', () => {
       }
     }
     actionsStore.replaceSimulatedActions(actions, initialSnapshot);
-    drift.value = fuelDrift(visit, fuelForLaunches(resolveLaunches(visit)));
   }
 
-  return { drift, clear, stage };
+  return { stage };
 });

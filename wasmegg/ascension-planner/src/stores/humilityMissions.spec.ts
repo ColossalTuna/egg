@@ -9,9 +9,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { createBaseEngineState, getSimulationContext } from 'lib/planners/engine/adapter';
 import { simulate } from 'lib/planners/engine/simulate';
-import { resetAllStores } from '@/lib/modes';
 import { exportPlanData, importPlanLogic } from '@/stores/actions/io';
-import { useHumilityMissionsStore } from '@/stores/humilityMissions';
 import { createEmptySnapshot } from '@/types';
 import type { Action } from '@/types';
 
@@ -44,19 +42,5 @@ describe('the tag staged actions carry', () => {
     const imported = importPlanLogic(JSON.stringify(exported));
     // Found by id because the import puts a `start_ascension` in front of a plan that lacks one.
     expect(imported.actions.find((a: Action) => a.id === 'store_tagged')?.sourceTag).toBe(TAG);
-  });
-});
-
-describe('switching plans', () => {
-  beforeEach(() => setActivePinia(createPinia()));
-
-  it('drops the fuel drift reported for the previous plan', async () => {
-    const store = useHumilityMissionsStore();
-    store.drift = [{ egg: 'curiosity', ours: 1, theirs: 2 }];
-
-    // Every mode flow (library load, start from scratch, plan future, continue, reconcile) starts here.
-    await resetAllStores();
-
-    expect(store.drift).toEqual([]);
   });
 });

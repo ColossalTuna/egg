@@ -8,10 +8,14 @@ import { ei, getLocalStorage, getSavedPlayerID, requestFirstContact, setLocalSto
 import { isEffortLevel } from 'lib/mission-optimizer/effort';
 import { readPlayerData, type PlayerData } from 'lib/mission-optimizer/player-data';
 import type { OptimizerSolution } from 'lib/mission-optimizer/types';
-import type { HumilityVisit } from 'lib/mission-optimizer/plan/read';
 import { normalizeScheduleSettings } from 'lib/mission-optimizer/schedule-settings';
 
-import { newVisitSettings, type GemsAnswered, type OptimizerVisitSettings } from '@/lib/humilityOptimizer';
+import {
+  newVisitSettings,
+  type GemsAnswered,
+  type HumilityVisit,
+  type OptimizerVisitSettings,
+} from '@/lib/humilityOptimizer';
 import { useInitialStateStore } from './initialState';
 
 const STORAGE_KEY = 'humility_optimizer';

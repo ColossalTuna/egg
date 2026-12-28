@@ -4,11 +4,9 @@
 
 import { ei, fuelTankSizes, parseDurationDays } from 'lib';
 import type { EffortLevel } from 'lib/mission-optimizer/effort';
-import { sliceHumilityVisits, type HumilityVisit } from 'lib/mission-optimizer/plan/read';
 import { newScheduleSettings, type ScheduleSettings } from 'lib/mission-optimizer/schedule-settings';
-import { NON_HUMILITY_EGG_IDS, type PlanSave } from 'lib/mission-optimizer/plan/schema';
 
-import { createEmptyFuelAmounts, VIRTUE_EGGS, type Action } from '@/types';
+import { createEmptyFuelAmounts, VIRTUE_EGGS, type Action, type VirtueEgg } from '@/types';
 import { humilityVisitRuns, type HumilityVisitRun } from './humilityMissions';
 import { fuelStoredFor, humilitySourceTag, laterVisitTags } from './humilityMissionsStage';
 
@@ -73,6 +71,89 @@ export function gemBudgetToAsk(earned: number, answered?: GemsAnswered): number 
   return earned >= least && earned <= most ? answered.gemBudget : earned;
 }
 
+// No Humility: the optimizer never charges it (see `makeLaunchOption` in lib/mission-optimizer/problem-inputs.ts), and
+// staging works it out from this app's own fuel table.
+export const NON_HUMILITY_EGG_IDS: ReadonlyArray<readonly [VirtueEgg, ei.Egg]> = [
+  ['curiosity', ei.Egg.CURIOSITY],
+  ['integrity', ei.Egg.INTEGRITY],
+  ['resilience', ei.Egg.RESILIENCE],
+  ['kindness', ei.Egg.KINDNESS],
+];
+
+/** The gems a visit has to spend on ships. */
+interface VisitGems {
+  visitId: string; // see `HumilityVisitRun`
+  /** The gems held on arrival. 0 after a shift, which empties the bank. */
+  bankValue: number;
+  /** The farm's rate once it has refilled after the shift; see `earningsRateOf`. */
+  earningsPerSecond: number;
+}
+
+export interface HumilityVisit extends VisitGems {
+  visitIndex: number;
+  label: string;
+  /** Fuel in the tank for the visit's launch. */
+  fuelByEgg: Map<ei.Egg, number>;
+  tankLevel: number;
+  epicResearchFTLLevel: number;
+  epicResearchZerogLevel: number;
+}
+
+export class DamagedPlanError extends Error {}
+
+// An imported plan keeps its stored snapshots, so a damaged one can hold anything. The planner itself always writes
+// finite non-negative numbers. Reading anything else as 0 would look like a visit with nothing to spend, and the player
+// would never learn that the plan is damaged.
+function requireNumber(value: unknown, field: string, actionId: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new DamagedPlanError(`Action "${actionId}" has an invalid ${field}.`);
+  }
+  return value;
+}
+
+// Shifting resets the population to 1, so the rate at arrival is far below the farm's. A visit's rate is the highest of
+// this figure over its own actions and the one before arrival, which a plan that opens on Humility does not have.
+function earningsRateOf(action: Action | undefined): number {
+  if (!action?.endState) return 0;
+  return Math.max(
+    requireNumber(action.endState.onlineEarnings, 'onlineEarnings', action.id),
+    requireNumber(action.endState.offlineEarnings, 'offlineEarnings', action.id)
+  );
+}
+
+/** Every Humility visit in the plan. Throws `DamagedPlanError` on the first action with a bad number. */
+function readVisits(actions: readonly Action[]): VisitGems[] {
+  const runs = humilityVisitRuns(actions);
+  const visits: VisitGems[] = [];
+  actions.forEach((action, index) => {
+    const { id, endState } = action;
+    if (index === runs[visits.length]?.startIndex) {
+      // The tank is only checked here. `currentHumilityVisit` reads it where the launch goes.
+      for (const [egg] of NON_HUMILITY_EGG_IDS) {
+        requireNumber(endState.fuelTankAmounts?.[egg], `fuelTankAmounts.${egg}`, id);
+      }
+      requireNumber(endState.tankLevel, 'tankLevel', id);
+      visits.push({
+        visitId: id,
+        bankValue: requireNumber(endState.bankValue, 'bankValue', id),
+        earningsPerSecond: Math.max(earningsRateOf(action), earningsRateOf(actions[index - 1])),
+      });
+    }
+    requireNumber(action.totalTimeSeconds, 'totalTimeSeconds', id);
+    const visit = visits[visits.length - 1];
+    if (visit && index <= runs[visits.length - 1].endIndex) {
+      visit.earningsPerSecond = Math.max(visit.earningsPerSecond, earningsRateOf(action));
+    }
+  });
+  return visits;
+}
+
+/** The gems a visit of `durationSeconds` has to spend on all its ships together. */
+export function gemBudgetFor(visit: VisitGems, durationSeconds: number): number {
+  const seconds = Number.isFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0;
+  return visit.bankValue + visit.earningsPerSecond * seconds;
+}
+
 export interface CurrentVisit {
   visit: HumilityVisit;
   /** Room left in the tank where the launch goes. Every egg in the tank counts, Humility included. */
@@ -87,9 +168,8 @@ export interface CurrentVisit {
  * for, and the tank may have had less.
  */
 function tankWithoutStaging(actions: readonly Action[], run: HumilityVisitRun, tag: string) {
-  const arrival = actions.findIndex(action => action.id === run.visitId);
   let last = run.endIndex; // the visit's last action that staging did not add
-  while (last > arrival && actions[last].sourceTag === tag) last--;
+  while (last > run.startIndex && actions[last].sourceTag === tag) last--;
 
   const { tankLevel, fuelTankAmounts } = actions[last].endState;
   const staged = createEmptyFuelAmounts();
@@ -107,7 +187,7 @@ function tankWithoutStaging(actions: readonly Action[], run: HumilityVisitRun, t
 /**
  * The Humility visit at the plan's insertion point, or null if that point is not on Humility. The missions the
  * optimizer staged for this visit are left out, because restaging replaces them. Fuel stored for a later visit takes up
- * tank space but is not in this visit's budget.
+ * tank space but is not in this visit's budget. Throws `DamagedPlanError` if the plan holds a bad number.
  */
 export function currentHumilityVisit(
   actions: readonly Action[],
@@ -119,15 +199,11 @@ export function currentHumilityVisit(
   if (!run || run.endIndex !== actionsBeforeInsertion.length - 1) return null;
 
   const tag = humilitySourceTag(run.visitId);
-  const save: PlanSave = {
-    initialState: { epicResearchLevels },
-    actions: actions.filter(action => action.sourceTag !== tag),
-  };
-  const visits = sliceHumilityVisits(save);
-  const visit = visits.find(v => v.visitId === run.visitId);
-  if (!visit) return null;
+  const visits = readVisits(actions.filter(action => action.sourceTag !== tag));
+  const visitIndex = visits.findIndex(v => v.visitId === run.visitId);
+  if (visitIndex === -1) return null;
 
-  // The reader reports the fuel on arrival. Later actions in the visit can change it, such as a launch made by hand.
+  // Not the fuel on arrival, which later actions in the visit can change, such as a launch made by hand.
   const { tankLevel, amounts } = tankWithoutStaging(actionsBeforeInsertion, run, tag);
   const held = fuelStoredFor(laterVisitTags(actions, run.visitId), actionsBeforeInsertion);
   const fuelByEgg = new Map<ei.Egg, number>();
@@ -135,5 +211,15 @@ export function currentHumilityVisit(
   const stored = Object.values(amounts).reduce((sum, amount) => sum + amount, 0);
   const tankFree = Math.max(0, (fuelTankSizes[tankLevel] ?? 0) - stored);
 
-  return { visit: { ...visit, fuelByEgg, tankLevel }, tankFree, visitCount: visits.length };
+  const visit: HumilityVisit = {
+    ...visits[visitIndex],
+    visitIndex,
+    label: `Humility #${visitIndex + 1}`,
+    fuelByEgg,
+    tankLevel,
+    // The planner has no action that changes epic research, so the levels hold at every visit.
+    epicResearchFTLLevel: epicResearchLevels.afx_mission_time ?? 0,
+    epicResearchZerogLevel: epicResearchLevels.afx_mission_capacity ?? 0,
+  };
+  return { visit, tankFree, visitCount: visits.length };
 }

@@ -24,9 +24,7 @@ import {
   humilityVisitRuns,
   HumilityMissionsError,
   launchSchedule,
-  resolveLaunches,
   type HumilityMissionsVisit,
-  type ResolvedLaunch,
 } from './humilityMissions';
 
 /**
@@ -132,8 +130,7 @@ function tankSpace(actions: readonly Action[]) {
 }
 
 function launchPayload(
-  launches: ResolvedLaunch[],
-  visit: HumilityMissionsVisit,
+  { launches, makespanSeconds }: HumilityMissionsVisit,
   context: SimulationContext
 ): { payload: LaunchMissionsPayload; cost: number } {
   const schedule = launchSchedule(launches, context.epicResearchLevels['afx_mission_time'] ?? 0);
@@ -141,7 +138,7 @@ function launchPayload(
     payload: {
       missions: launches.map(launch => ({ ...launch })),
       // The optimizer's layout of the same launches can be shorter than the greedy schedule.
-      totalTimeSeconds: Math.min(schedule.totalSeconds, visit.makespanSeconds),
+      totalTimeSeconds: Math.min(schedule.totalSeconds, makespanSeconds),
       totalMissions: schedule.totalMissions,
       fuelConsumed: fuelForLaunches(launches),
       savesInFlight: true,
@@ -175,7 +172,7 @@ export function previewLaunchDurations(
   const launchIndex = humilityVisitInsertIndex(untagged, visit.visitId);
   if (launchIndex === null || launchIndex === 0) return null;
   const previous = untagged[launchIndex - 1].endState;
-  const { payload, cost } = launchPayload(resolveLaunches(visit), visit, context);
+  const { payload, cost } = launchPayload(visit, context);
   const launch = createSimAction('launch_missions', payload, cost);
   const durations: LaunchDurations = { seconds: getActionDuration(launch, previous, context) };
   if (canSwapToEarningsSet(previous)) {
@@ -244,8 +241,7 @@ export function stageHumilityVisit(
   if (launchIndex === null) throw new HumilityMissionsError(`${visit.label} is no longer in this plan.`);
   let arrivalIndex = actions.findIndex(action => action.id === visit.visitId);
   const laterTags = laterVisitTags(actions, visit.visitId);
-  const launches = resolveLaunches(visit);
-  const required = fuelForLaunches(launches);
+  const required = fuelForLaunches(visit.launches);
   // Checked before the schedule expands the launches one by one. Humility needs no tank space because the farm produces
   // it, and `isOverBudget` in lib/planners/stores/rockets.ts skips it too.
   validateTank({ ...required, humility: 0 }, actions[launchIndex - 1].endState.tankLevel);
@@ -307,7 +303,7 @@ export function stageHumilityVisit(
     );
   }
 
-  const { payload, cost } = launchPayload(launches, visit, context);
+  const { payload, cost } = launchPayload(visit, context);
   const launch = stagedAction('launch_missions', payload, cost);
   const swap = options.equipEarningsSet && canSwapToEarningsSet(previous);
   const launchActions = swap

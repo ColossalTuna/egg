@@ -18,8 +18,9 @@ with a legendary of **every** artifact the player selected. The artifact explore
    `optimizeFull` reads the slots off the calendar and computes each target's probability.
 5. Back on the main thread, `finalizeSolutions` (`index.ts`) sorts the launches by ship and adds the expected drops.
    `optimizer-views.ts`, `optimizer-tree.ts` and `optimizer-cost.ts` derive what the card shows.
-6. In the ascension planner, `plan/read.ts` reads the Humility visits and their budgets from the plan, and
-   `plan/write.ts` turns a solution into launches to stage.
+6. In the ascension planner (`wasmegg/ascension-planner/src/lib`), `humilityOptimizer.ts` reads the Humility visit and
+   its budgets from the plan, and `humilityOptimizerEngine.ts` builds the request and turns the solution into launches
+   to stage.
 
 ## The objective
 
@@ -163,7 +164,7 @@ shared node's bill, not how large it is.
 `OptimizeArgs.gemBudget` is the **total** the plan may spend on ships: every launch together costs at most that many
 gems (`solver/SPEC.md` section 19). There is no separate ceiling per ship, since a ship dearer than the whole budget
 cannot be launched even once. The artifact explorer sends what the player typed. The ascension planner sends what the
-visit earns over its time (`gemBudgetFor`, `plan/read.ts`). "Unlimited" sends no budget.
+visit earns over its time (`gemBudgetFor`, `humilityOptimizer.ts`). "Unlimited" sends no budget.
 
 ## Sleep
 
@@ -203,8 +204,9 @@ calendar is missing. These read it:
   while the player should be asleep counts that night too, however soon it lands. The card's totals (`launchTotals`) and
   the timeline's overnight marks read it. They show only whether a launch is in the air at bedtime, so the same mission
   can appear both as awake and as overnight.
-- _Staging._ `projectSolvedVisit` (`plan/write.ts`) folds a mission's daytime and overnight launches into one line. Its
-  `makespanSeconds` is the wall-clock makespan, which the ascension planner waits the visit out for.
+- _Staging._ `projectSolvedVisit` (the ascension planner's `humilityOptimizerEngine.ts`) folds a mission's daytime and
+  overnight launches into one line. Its `makespanSeconds` is the wall-clock makespan, which the planner waits the visit
+  out for.
 
 ## The 2x capacity event
 
