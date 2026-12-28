@@ -23,11 +23,9 @@ export interface PadItem {
   startVariant: boolean;
 }
 
-// Each field is per slot; `launchAt` and `chain` are then per launch.
+// Each field is per slot; `launchAt` is then per launch.
 export interface PadTimes {
   launchAt: number[][];
-  // Whether it is in the start chain (`startChain` in `verify.ts`).
-  chain: boolean[][];
   // The launches that went up past their latest start (`latestStarts`). Each means the slot, in this order, no longer
   // ends by the horizon, so it has to lose a launch.
   late: number[][];
@@ -113,7 +111,6 @@ export function schedulePad(slots: readonly (readonly PadItem[])[], sleep: Sleep
   const dueForHorizon = slots.map(seq => latestStarts(seq, clock, horizon, null));
   const dueForWindow = slots.map(seq => latestStarts(seq, clock, horizon, window > 0 ? window : null));
   const launchAt = slots.map(seq => new Array<number>(seq.length).fill(0));
-  const chain = slots.map(seq => new Array<boolean>(seq.length).fill(false));
   const late: number[][] = slots.map(() => []);
   const next = slots.map(() => 0);
   const free = slots.map(() => 0);
@@ -172,12 +169,11 @@ export function schedulePad(slots: readonly (readonly PadItem[])[], sleep: Sleep
     const { at, inChain } = place(k, previous, chainOpen);
     const i = next[k];
     launchAt[k][i] = at;
-    chain[k][i] = inChain;
     if (past(dueForHorizon[k], k, at, inChain) > PAD_TOL) late[k].push(i);
     chainOpen = chainOpen && inChain;
     previous = at;
     free[k] = at + slots[k][i].block;
     next[k]++;
   }
-  return { launchAt, chain, late };
+  return { launchAt, late };
 }

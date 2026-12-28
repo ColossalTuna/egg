@@ -2,9 +2,9 @@
 // in launch counts, and a target listed twice.
 
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_TUNING, envelopeErrorNats, logGrid, solveWith } from 'lib/mission-optimizer/solver/solve';
+import { DEFAULT_TUNING, logGrid, solveWith } from 'lib/mission-optimizer/solver/solve';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
-import { craftProblem, makeNode, makeOpt } from './spec-helpers';
+import { craftProblem, envelopeErrorNats, makeNode, makeOpt } from './spec-helpers';
 import type { LaunchOption, RecipeDAG } from 'lib/mission-optimizer/types';
 import { maxLaunches } from 'lib/mission-optimizer/solver/model';
 import type { PlanProblem } from 'lib/mission-optimizer/solver/types';

@@ -3,9 +3,9 @@
 // error.
 import { describe, it, expect } from 'vitest';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
-import { solveWith, envelopeErrorNats } from 'lib/mission-optimizer/solver/solve';
+import { solveWith } from 'lib/mission-optimizer/solver/solve';
 import { logHit } from 'lib/mission-optimizer/objective';
-import { makeNode, makeOpt } from '../unit/spec-helpers';
+import { envelopeErrorNats, makeNode, makeOpt } from '../unit/spec-helpers';
 
 const solve = await loadHighs();
 const N = 10000; // launches of 1 s, about 3 slots of 3334 s

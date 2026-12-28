@@ -143,11 +143,3 @@ export interface OptimizerSolution {
   // P(a legendary of every target), the product over `perTarget`.
   jointProbability: number;
 }
-
-// A run as the specs state it (`tests/unit/spec-helpers.ts`).
-export interface OptimizerConfig {
-  desiredArtifactNodeIds: string[];
-  includeNotEnoughData: boolean;
-  fuelTankCapacity: integer;
-  timeBudgetSeconds: number;
-}

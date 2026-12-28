@@ -6,7 +6,6 @@ import type {
   DAGNode,
   LaunchOption,
   LaunchSolution,
-  OptimizerConfig,
   OptimizerSolution,
   RecipeDAG,
   TargetProbability,
@@ -102,6 +101,14 @@ export interface OptimizeOverrides extends Partial<Omit<OptimizeArgs, 'options' 
   launchPeriodSeconds?: number;
 }
 
+// A run as the specs state it.
+interface OptimizerConfig {
+  desiredArtifactNodeIds: string[];
+  includeNotEnoughData: boolean;
+  fuelTankCapacity: number;
+  timeBudgetSeconds: number;
+}
+
 // The standard end-to-end run: one 4-star puzzle cube, a tank and a time budget both large enough not to bind, and no
 // low-observation loot.
 export const CUBE_RUN: OptimizerConfig = {
@@ -171,6 +178,12 @@ export function sleepProblem(
     },
     ...over,
   });
+}
+
+// Worst-case gap between g and its tangent envelope on a `logGrid`, in nats.
+export function envelopeErrorNats(floor: number, count: number): number {
+  const decadesPerCut = Math.abs(Math.log10(floor)) / (count - 1);
+  return (decadesPerCut * Math.LN10) ** 2 / 8;
 }
 
 // What a one-target problem sends to HiGHS: the main MILP at theta = 1, and the target's scale LP.

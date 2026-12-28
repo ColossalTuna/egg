@@ -3,11 +3,11 @@
 //
 // Seeds are data, because failures are reported by family and seed: the draws and their order must not change.
 
-import { perfectShipsConfig } from 'lib';
+import { allPossibleTiers, perfectShipsConfig } from 'lib';
 import type { LaunchOption, RecipeDAG } from 'lib/mission-optimizer/types';
 import { buildRecipeDag } from '@/lib';
 import { enumerateLaunchOptions } from 'lib/mission-optimizer/problem-inputs';
-import { artifactTiers } from '@/lib/artifacts';
+import { cmpArtifactTiers } from '@/lib/artifacts';
 import { countFeasible } from './enumerate';
 import type { OracleInstance } from './evaluate';
 
@@ -65,7 +65,8 @@ function sample<T>(rng: Rng, items: T[], count: number): T[] {
 let candidateTargetsMemo: string[] | null = null;
 export function candidateTargets(): string[] {
   if (candidateTargetsMemo === null) {
-    candidateTargetsMemo = artifactTiers
+    candidateTargetsMemo = [...allPossibleTiers]
+      .sort(cmpArtifactTiers)
       .filter(tier => tier.craftable)
       .map(tier => tier.id)
       .filter(id => buildRecipeDag([id], 30, null, 0).get(id)!.legendaryCraftProbability > 0);

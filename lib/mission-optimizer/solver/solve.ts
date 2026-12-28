@@ -57,12 +57,6 @@ export function logGrid(floor: number, count: number): number[] {
   return Array.from({ length: count }, (_, i) => 10 ** ((decades * i) / (count - 1)));
 }
 
-// Worst-case gap between g and its tangent envelope on a `logGrid`, in nats.
-export function envelopeErrorNats(floor: number, count: number): number {
-  const decadesPerCut = Math.abs(Math.log10(floor)) / (count - 1);
-  return (decadesPerCut * Math.LN10) ** 2 / 8;
-}
-
 export const DEFAULT_TUNING: Tuning = { maxNodes: 1200, sigmaGrid: logGrid(SIGMA_FLOOR, SIGMA_CUTS) };
 
 const MIP_REL_GAP = 1e-6;

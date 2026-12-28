@@ -11,7 +11,6 @@ import {
   getMissionLevelLootAverageConsumptionValue,
   getMissionLootData,
   getTierLootData,
-  hasMissionLootData,
   legendaryDataIsSparse,
   MIN_LEGENDARY_OBSERVATIONS,
   missionDataNotEnough,
@@ -136,18 +135,6 @@ function enabledTargets(...enabled: ei.ArtifactSpec.Name[]): ShipsConfig['target
   }
   return config;
 }
-
-describe('hasMissionLootData', () => {
-  it('checks atreggies missions against the dataset', () => {
-    expect(hasMissionLootData('atreggies-extended')).toBe(true);
-    expect(hasMissionLootData('atreggies-short')).toBe(false);
-  });
-
-  it('assumes every non-atreggies mission has data, even when absent', () => {
-    expect(hasMissionLootData('chicken-one-short')).toBe(true);
-    expect(hasMissionLootData('henerprise-short')).toBe(true);
-  });
-});
 
 describe('getMissionLootData', () => {
   it('returns the store for a known mission', () => {

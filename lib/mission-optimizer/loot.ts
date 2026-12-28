@@ -15,13 +15,6 @@ const lootdata = data as lootjson;
 
 export { lootdata, type ItemMissionLootStore };
 
-export function hasMissionLootData(missionId: string): boolean {
-  if (/atreggies/.test(missionId)) {
-    return lootdata.missions.some(m => m.missionId === missionId);
-  }
-  return true;
-}
-
 export function getMissionLootData(missionId: string): MissionLootStore {
   const missionLoot = lootdata.missions.find(m => m.missionId === missionId);
   if (missionLoot === undefined) throw new Error(`there's no mission with id ${missionId}`);

@@ -339,22 +339,3 @@ export function getEffectiveDuration(ship: Spaceship, duration: DurationType, ft
   if (!SHIP_INFO[ship].isFTL) return base;
   return base * (1 - 0.01 * Math.min(60, ftlLevel));
 }
-
-/**
- * Get fuel requirements for a mission, as a Record<VirtueEgg, number>.
- * Only includes eggs that are required (amount > 0).
- */
-export function getFuelCosts(ship: Spaceship, duration: DurationType): Partial<Record<VirtueEgg, number>> {
-  const costs: Partial<Record<VirtueEgg, number>> = {};
-  for (const req of FUEL_REQUIREMENTS[ship][duration]) {
-    costs[req.egg] = req.amount;
-  }
-  return costs;
-}
-
-/**
- * Get the egg icon path for a virtue egg.
- */
-export function virtueEggIconPath(egg: VirtueEgg): string {
-  return `egginc/egg_${egg}.png`;
-}

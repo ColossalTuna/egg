@@ -1,14 +1,15 @@
-// The comparators of the artifact catalogs, and the catalogs they sort at import time.
+// The comparators of the artifact catalogs, and the catalog they sort at import time.
 
 import { describe, expect, it } from 'vitest';
-import { ei } from 'lib';
+import { allPossibleTiers, ei } from 'lib';
 
-import { artifacts, artifactTiers, cmpArtifacts, cmpArtifactTiers, newArtifact } from '@/lib/artifacts';
+import { artifacts, cmpArtifacts, cmpArtifactTiers, newArtifact } from '@/lib/artifacts';
 
 const Rarity = ei.ArtifactSpec.Rarity;
 
-const familyKeys = [...new Set(artifactTiers.map(t => t.family.sort_key))].sort((a, b) => a - b);
-const inFamily = (sortKey: number) => artifactTiers.filter(t => t.family.sort_key === sortKey);
+const sortedTiers = [...allPossibleTiers].sort(cmpArtifactTiers);
+const familyKeys = [...new Set(sortedTiers.map(t => t.family.sort_key))].sort((a, b) => a - b);
+const inFamily = (sortKey: number) => sortedTiers.filter(t => t.family.sort_key === sortKey);
 
 describe('cmpArtifactTiers', () => {
   it('ranks the family ahead of the tier number', () => {
@@ -33,20 +34,20 @@ describe('cmpArtifactTiers', () => {
 
   it('calls a tier equal to itself', () => {
     // `cmpArtifacts` looks at rarity only when this returns 0.
-    for (const tier of artifactTiers) {
+    for (const tier of sortedTiers) {
       expect(cmpArtifactTiers(tier, tier)).toBe(0);
     }
   });
 
   it('is antisymmetric over every pair of tiers that exists', () => {
-    // The sorted arrays below cannot show this: a comparator that contradicts itself still sorts to something.
+    // The sorted array below cannot show this: a comparator that contradicts itself still sorts to something.
     const violations: string[] = [];
-    for (let i = 0; i < artifactTiers.length; i++) {
-      for (let j = i + 1; j < artifactTiers.length; j++) {
-        const forward = cmpArtifactTiers(artifactTiers[i], artifactTiers[j]);
-        const backward = cmpArtifactTiers(artifactTiers[j], artifactTiers[i]);
+    for (let i = 0; i < sortedTiers.length; i++) {
+      for (let j = i + 1; j < sortedTiers.length; j++) {
+        const forward = cmpArtifactTiers(sortedTiers[i], sortedTiers[j]);
+        const backward = cmpArtifactTiers(sortedTiers[j], sortedTiers[i]);
         if (forward + backward !== 0 || forward === 0) {
-          violations.push(`${artifactTiers[i].name} vs ${artifactTiers[j].name}: ${forward} / ${backward}`);
+          violations.push(`${sortedTiers[i].name} vs ${sortedTiers[j].name}: ${forward} / ${backward}`);
         }
       }
     }
@@ -75,28 +76,9 @@ describe('cmpArtifacts', () => {
   });
 });
 
-describe('the catalogs sorted at import time', () => {
-  // These state the order again instead of calling the comparator, which would agree with its own output even if it
+describe('the catalog sorted at import time', () => {
+  // This states the order again instead of calling the comparator, which would agree with its own output even if it
   // sorted backwards.
-  it('leaves artifactTiers in (family, tier) order', () => {
-    const outOfOrder: string[] = [];
-    for (let i = 1; i < artifactTiers.length; i++) {
-      const prev = artifactTiers[i - 1];
-      const next = artifactTiers[i];
-      const ordered =
-        prev.family.sort_key < next.family.sort_key ||
-        (prev.family.sort_key === next.family.sort_key && prev.tier_number <= next.tier_number);
-      if (!ordered) outOfOrder.push(`${prev.name} before ${next.name}`);
-    }
-    expect(outOfOrder.slice(0, 5)).toEqual([]);
-    expect(artifactTiers.map(t => t.name).slice(0, 4)).toEqual([
-      'Ancient puzzle cube',
-      'Puzzle cube',
-      'Mystical puzzle cube',
-      'Unsolvable puzzle cube',
-    ]);
-  });
-
   it('leaves artifacts in (family, tier, rarity) order', () => {
     const outOfOrder: string[] = [];
     for (let i = 1; i < artifacts.length; i++) {
