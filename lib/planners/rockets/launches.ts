@@ -10,14 +10,13 @@ import {
 } from '@planner/lib/missions';
 import type { MissionEntry } from './scheduler';
 
-/** `count` copies of one ship at one duration. */
 export interface Launch {
   ship: Spaceship;
   duration: DurationType;
   count: number;
 }
 
-/** All five figures, including Humility, which is free on the Path of Virtue but still deducted. */
+/** Fuel per egg. Eggs the tank does not hold (`PROFILE.tanklessFuelEggs`) are included. */
 export function fuelForLaunches(launches: readonly Launch[]): Record<FuelEgg, number> {
   const costs = createEmptyFuelAmounts();
   for (const { ship, duration, count } of launches) {

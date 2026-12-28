@@ -16,9 +16,9 @@ export interface LaunchMissionsPayload {
   fuelConsumed: Record<VirtueEgg, number>;
   isZeroTime?: boolean;
   /**
-   * The gems are earned while the ships fly, rather than all before the first one goes, so the launch takes the
-   * longer of the two and not their sum. Set on the launches the mission optimizer stages: its plan spreads them over
-   * the visit, and its gem budget is what the visit earns over that same time.
+   * The gems are earned while the ships fly, so the launch takes the longer of saving and flying. Absent: the ships are
+   * paid for before the first one goes, so it takes the sum. The mission optimizer sets this on the launches it stages,
+   * because it spreads them over the visit and budgets what the visit earns in that time.
    */
   savesInFlight?: true;
 }

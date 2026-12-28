@@ -1,22 +1,22 @@
 import { formatEIValue, parseValueWithUnit } from 'lib';
 
-/** Invalid drafts never stand in for the last valid solver budget. Zero is a valid cap. */
+/** A typed amount, plain or in game units (`10S`). NaN unless it is a finite number of at least 0. */
 export function parseBudgetInput(raw: string): number {
-  if (!raw.trim()) return NaN;
   const text = raw.trim();
+  if (!text) return NaN;
   const value = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text) ? Number(text) : parseValueWithUnit(text, false);
   return value !== null && Number.isFinite(value) && value >= 0 ? value : NaN;
 }
 
+/** The typed amount in game units. Kept as typed when it is invalid or when the units would round it. */
 export function normalizeBudgetInput(raw: string): string {
   const value = parseBudgetInput(raw);
   if (!Number.isFinite(value)) return raw;
-  const formatted = formatEIValue(value, { trim: true });
-  // Formatting large numbers can round them. Normalizing must not change the budget.
+  const formatted = formatBudgetValue(value);
   return parseBudgetInput(formatted) === value ? formatted : raw.trim();
 }
 
-/** A stored budget rendered for its field. Round-tripping is the draft's job, not the display's. */
+/** A budget in game units, rounded to three decimals. */
 export function formatBudgetValue(value: number): string {
   return formatEIValue(value, { trim: true });
 }

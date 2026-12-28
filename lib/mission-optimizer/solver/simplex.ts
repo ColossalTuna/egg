@@ -1,33 +1,22 @@
-// Dense primal simplex for the evaluator's craft LP. Maximize c.x subject to
-// A x <= b, x >= 0. The inputs are checked rather than assumed: b_i >= 0, which is what
-// makes the slack basis feasible from the start, and no NaN in A, b or c.
+// Dense primal simplex for the judge's craft LP: maximize c.x subject to A x <= b, x >= 0. It throws on a negative b_i,
+// which would make the slack basis infeasible, and on NaN in A, b or c.
 //
-// Not routed through HiGHS because the swap drifts `emit`'s `reported` value by
-// 1.06e-6 to 3.56e-6 nats, tripping C2-honesty on 11 of 18 instances; the plans
-// themselves are unchanged. https://github.com/ColossalTuna/egg/issues/52 carries the
-// remaining work.
+// The craft LP does not go through HiGHS because that shifts the plan's reported value (`emit` in `solve.ts`) by
+// 1.06e-6 to 3.56e-6 nats, which fails the arena's C2-honesty check on 11 of 18 instances. The plans themselves are
+// unchanged. See https://github.com/ColossalTuna/egg/issues/52.
 //
-// Pricing is Dantzig's rule, falling back permanently to the anti-cycling Bland's rule
-// after a streak of degenerate pivots. Pure Bland is finite but blew the iteration guard
-// on the bound-polytope LPs.
+// Pricing is Dantzig's rule. After a streak of degenerate pivots it switches for good to Bland's rule, which cannot
+// cycle. Bland's rule from the start is finite too, but has exceeded the iteration cap in practice.
 //
-// Every row is equilibrated — divided through by its own largest coefficient — so that
-// max_j |A[i][j]| = 1, and the objective so that max_j |c[j]| = 1: an absolute pivot
-// tolerance on the raw tableau accepts rounding noise as a pivot, which destroys the basis
-// and voids Bland's finite-termination proof. Scaling the objective answers the mirror
-// failure — against an absolute price tolerance an unscaled objective row prices a
-// genuinely improving column as noise, and the solve returns 'optimal' from a point a
-// better one is reachable from, with nothing in the result saying so. b_i is divided by its
-// row's factor but does not enter it — folding |b_i| in shrinks a row whose rhs dominates
-// its coefficients until those coefficients fall under the pivot floor, at which point the
-// ratio test (which picks the leaving row, the first constraint the entering column runs
-// into) skips the row and the constraint is silently gone. So the rhs carries the row's
-// whole dynamic range, and every tolerance it can reach (ratio ties, the feasibility clamp,
-// the degenerate-pivot test) is relative to the numbers at hand.
+// Each row is divided by its largest |A[i][j]|, and the objective by its largest |c[j]|, because the pivot and price
+// tolerances are absolute. Against raw numbers they accept rounding noise as a pivot, which destroys the basis, or
+// price an improving column as noise, which returns a suboptimal point as 'optimal'. |b_i| must stay out of the row's
+// factor: a dominant b_i would shrink the coefficients under the pivot floor, and the ratio test would then skip the
+// constraint. The rhs therefore keeps the row's whole range, and every tolerance applied to it is relative.
 
-// `stalled` is returned when the entering column has no pivot above the floor: the point is
-// feasible and its objective is a valid lower bound, but nothing here proves it optimal.
-export type SimplexStatus = 'optimal' | 'stalled';
+// 'stalled' means the entering column has no pivot above the floor. The point is feasible and its objective is a valid
+// lower bound, but it is not proven optimal.
+type SimplexStatus = 'optimal' | 'stalled';
 
 export interface SimplexSolution {
   primal: number[];
@@ -35,20 +24,72 @@ export interface SimplexSolution {
   status: SimplexStatus;
 }
 
-// A reduced cost above -this, on an objective row scaled to max |c| = 1, is rounding noise
-// rather than an improving column.
+// A reduced cost above -this is rounding noise, not an improving column.
 const PRICE_TOL = 1e-9;
-// A pivot element this far below the largest candidate in its column is noise.
+// A pivot element this far below the largest entry in its column is noise.
 const PIVOT_REL = 1e-7;
 // Floor under PIVOT_REL, for a column that is entirely tiny.
 const PIVOT_ABS = 1e-9;
 // Ratios this close to the smallest one, relative to it, are the same vertex.
 const RATIO_TIE = 1e-9;
-// Rounding leaves the rhs a hair negative on degenerate pivots; within this fraction of
-// `rhsScale` it is clamped, beyond it the basis is genuinely infeasible.
+// Rounding leaves the rhs slightly negative on degenerate pivots. Within this fraction of `rhsScale` it is clamped to
+// 0; beyond it the basis is infeasible.
 const FEAS_REL = 1e-7;
 // Objective gain below this fraction of the objective's own size is a degenerate pivot.
 const IMPROVE_REL = 1e-12;
+
+// The column that enters the basis, or -1 at an optimum. Dantzig's rule takes the most negative price, Bland's the
+// first negative one.
+function enteringColumn(prices: Float64Array, columns: number, bland: boolean): number {
+  let enter = -1;
+  let best = -PRICE_TOL;
+  for (let j = 0; j < columns; j++) {
+    if (prices[j] < best) {
+      best = prices[j];
+      enter = j;
+      if (bland) break;
+    }
+  }
+  return enter;
+}
+
+// The row that leaves the basis: the first constraint the entering column runs into. -1 when the column has positive
+// entries but none above the pivot floor.
+function leavingRow(T: readonly Float64Array[], basis: readonly number[], enter: number, rhs: number): number {
+  const m = basis.length;
+  let colMax = 0;
+  for (let i = 0; i < m; i++) colMax = Math.max(colMax, Math.abs(T[i][enter]));
+  const pivotFloor = Math.max(PIVOT_ABS, colMax * PIVOT_REL);
+
+  const ratioOf = (i: number) => Math.max(0, T[i][rhs]) / T[i][enter];
+  let minRatio = Infinity;
+  let candidate = false;
+  let anyPositive = false;
+  for (let i = 0; i < m; i++) {
+    const a = T[i][enter];
+    if (a > 0) anyPositive = true;
+    if (a <= pivotFloor) continue;
+    candidate = true;
+    minRatio = Math.min(minRatio, ratioOf(i));
+  }
+  if (!candidate) {
+    // Positive entries under the floor do not mean an unbounded ray. The floor scales with the largest magnitude in the
+    // column, so one large negative entry can lift it above every positive one.
+    if (!anyPositive) throw new Error('simplex: LP is unbounded');
+    return -1;
+  }
+
+  // Among the rows tied for the smallest ratio, the lowest basis index leaves, as Bland's rule needs. The minimum is
+  // found first because pairwise comparison within a tolerance is not transitive, so its answer would depend on the
+  // order of the rows.
+  const tieBand = minRatio + RATIO_TIE * Math.max(1, minRatio);
+  let leave = -1;
+  for (let i = 0; i < m; i++) {
+    if (T[i][enter] <= pivotFloor || ratioOf(i) > tieBand) continue;
+    if (leave === -1 || basis[i] < basis[leave]) leave = i;
+  }
+  return leave;
+}
 
 export function simplexMax(
   A: readonly (readonly number[])[],
@@ -57,7 +98,9 @@ export function simplexMax(
 ): SimplexSolution {
   const m = A.length;
   const n = c.length;
-  const width = n + m + 1;
+  // Tableau columns: the n variables, the m slacks, then the rhs. Row m is the objective.
+  const rhs = n + m;
+  const width = rhs + 1;
 
   let cScale = 0;
   for (let j = 0; j < n; j++) {
@@ -66,10 +109,8 @@ export function simplexMax(
   }
   if (!(cScale > 0) || !Number.isFinite(cScale)) cScale = 1;
 
-  // The largest right-hand side the tableau has held. Cancelling two entries of size R
-  // leaves error of order R * eps behind, and that error rides along in the row through
-  // every later pivot, so this and not the current step's operands is what separates a
-  // rounding artefact from a real loss of feasibility.
+  // The largest rhs the tableau has held. Cancelling two entries of size R leaves an error of order R * eps, which
+  // stays in the row through every later pivot, so feasibility is judged against this and not the current entries.
   let rhsScale = 1;
 
   const T: Float64Array[] = [];
@@ -84,8 +125,8 @@ export function simplexMax(
     if (!(s > 0) || !Number.isFinite(s)) s = 1;
     for (let j = 0; j < n; j++) row[j] = A[i][j] / s;
     row[n + i] = 1;
-    row[width - 1] = b[i] / s;
-    if (Number.isFinite(row[width - 1])) rhsScale = Math.max(rhsScale, row[width - 1]);
+    row[rhs] = b[i] / s;
+    if (Number.isFinite(row[rhs])) rhsScale = Math.max(rhsScale, row[rhs]);
     T.push(row);
   }
   const obj = new Float64Array(width);
@@ -95,82 +136,34 @@ export function simplexMax(
   const basis: number[] = [];
   for (let i = 0; i < m; i++) basis.push(n + i);
 
-  // A guard against a genuine defect, not a tuning knob: a well-scaled solve is
-  // O(m + n) pivots.
+  const readBasis = (status: SimplexStatus): SimplexSolution => {
+    const primal = new Array<number>(n).fill(0);
+    for (let i = 0; i < m; i++) {
+      if (basis[i] < n) primal[basis[i]] = Math.max(0, T[i][rhs]);
+    }
+    return { objective: obj[rhs] * cScale, primal, status };
+  };
+
+  // A well-scaled solve takes O(m + n) pivots, so reaching this means a defect, not a limit to raise.
   const maxIters = 200 * (m + n) + 1000;
-  const degenLimit = 2 * (m + n) + 100; // non-improving pivots before Bland kicks in
+  // Non-improving pivots in a row before Bland's rule takes over.
+  const degenLimit = 2 * (m + n) + 100;
   let degenStreak = 0;
   let bland = false;
   let lastObjective = 0;
 
   for (let iter = 0; iter < maxIters; iter++) {
-    let enter = -1;
-    if (bland) {
-      for (let j = 0; j < n + m; j++) {
-        if (T[m][j] < -PRICE_TOL) {
-          enter = j;
-          break;
-        }
-      }
-    } else {
-      let best = -PRICE_TOL;
-      for (let j = 0; j < n + m; j++) {
-        if (T[m][j] < best) {
-          best = T[m][j];
-          enter = j;
-        }
-      }
-    }
-    const readBasis = (status: SimplexStatus) => {
-      const primal = new Array<number>(n).fill(0);
-      for (let i = 0; i < m; i++) {
-        if (basis[i] < n) primal[basis[i]] = Math.max(0, T[i][width - 1]);
-      }
-      return { objective: T[m][width - 1] * cScale, primal, status };
-    };
-
+    const enter = enteringColumn(obj, n + m, bland);
     if (enter === -1) return readBasis('optimal');
+    const leave = leavingRow(T, basis, enter, rhs);
+    if (leave === -1) return readBasis('stalled');
 
-    let colMax = 0;
-    for (let i = 0; i < m; i++) colMax = Math.max(colMax, Math.abs(T[i][enter]));
-    const pivotFloor = Math.max(PIVOT_ABS, colMax * PIVOT_REL);
-
-    const ratioOf = (i: number) => Math.max(0, T[i][width - 1]) / T[i][enter];
-    let minRatio = Infinity;
-    let candidate = false;
-    let anyPositive = false;
-    for (let i = 0; i < m; i++) {
-      const a = T[i][enter];
-      if (a > 0) anyPositive = true;
-      if (a <= pivotFloor) continue;
-      candidate = true;
-      minRatio = Math.min(minRatio, ratioOf(i));
-    }
-    if (!candidate) {
-      // A column with positive entries all under `pivotFloor` is a numerical dead end
-      // on a bounded LP, not an unbounded ray: `pivotFloor` scales off the largest
-      // *magnitude*, so one large negative entry floats it above every positive one.
-      if (!anyPositive) throw new Error('simplex: LP is unbounded');
-      return readBasis('stalled');
-    }
-
-    // The smallest ratio is found before any row is chosen, so that "within tolerance of
-    // the minimum" is a property of a row rather than of the order rows were visited in:
-    // a pairwise epsilon comparison is not transitive, and the lowest-basis-index rule
-    // Bland's anti-cycling argument needs has to run on a set that is actually tied.
-    const tieBand = minRatio + RATIO_TIE * Math.max(1, minRatio);
-    let leave = -1;
-    for (let i = 0; i < m; i++) {
-      if (T[i][enter] <= pivotFloor || ratioOf(i) > tieBand) continue;
-      if (leave === -1 || basis[i] < basis[leave]) leave = i;
-    }
-
-    const pivot = T[leave][enter];
     const leaveRow = T[leave];
+    const pivot = leaveRow[enter];
     for (let j = 0; j < width; j++) leaveRow[j] /= pivot;
-    leaveRow[enter] = 1; // exact, rather than 1 plus a rounding error
-    // Dividing by a small pivot is where the rhs column grows.
-    if (Number.isFinite(leaveRow[width - 1])) rhsScale = Math.max(rhsScale, Math.abs(leaveRow[width - 1]));
+    leaveRow[enter] = 1;
+    // Dividing by a small pivot is where the rhs grows.
+    if (Number.isFinite(leaveRow[rhs])) rhsScale = Math.max(rhsScale, Math.abs(leaveRow[rhs]));
     const noise = FEAS_REL * rhsScale;
     for (let i = 0; i <= m; i++) {
       if (i === leave) continue;
@@ -179,17 +172,17 @@ export function simplexMax(
       if (factor === 0) continue;
       for (let j = 0; j < width; j++) row[j] -= factor * leaveRow[j];
       row[enter] = 0;
-      if (i < m && row[width - 1] < 0) {
-        if (row[width - 1] < -noise) {
-          throw new Error(`simplex: basis lost feasibility (rhs=${row[width - 1].toExponential(3)})`);
+      if (i < m && row[rhs] < 0) {
+        if (row[rhs] < -noise) {
+          throw new Error(`simplex: basis lost feasibility (rhs=${row[rhs].toExponential(3)})`);
         }
-        row[width - 1] = 0;
+        row[rhs] = 0;
       }
     }
     basis[leave] = enter;
 
     if (!bland) {
-      const objective = T[m][width - 1];
+      const objective = obj[rhs];
       if (objective > lastObjective + IMPROVE_REL * Math.max(1, Math.abs(lastObjective))) {
         degenStreak = 0;
         lastObjective = objective;
@@ -199,7 +192,6 @@ export function simplexMax(
     }
   }
   throw new Error(
-    `simplex: iteration cap exceeded (m=${m} n=${n} bland=${bland} ` +
-      `obj=${(T[m][width - 1] * cScale).toExponential(6)})`
+    `simplex: iteration cap exceeded (m=${m} n=${n} bland=${bland} obj=${(obj[rhs] * cScale).toExponential(6)})`
   );
 }

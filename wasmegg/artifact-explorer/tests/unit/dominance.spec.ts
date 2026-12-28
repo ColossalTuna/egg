@@ -1,23 +1,12 @@
-// Dominance pruning in `buildModel`: what it drops, and what it refuses to drop.
-// See `lib/mission-optimizer/solver/SPEC.md` section 1.
+// Dominance pruning in `buildModel` (`lib/mission-optimizer/solver/SPEC.md` section 1).
 
 import { describe, expect, it } from 'vitest';
 import { buildModel } from 'lib/mission-optimizer/solver/model';
-import { craftDag, makeOpt } from './spec-helpers';
-import type { PlanProblem } from 'lib/mission-optimizer/solver/types';
+import { craftProblem, makeOpt } from './spec-helpers';
 import type { LaunchOption } from 'lib/mission-optimizer/types';
 
-function modelOf(options: LaunchOption[]) {
-  return buildModel({
-    options,
-    dag: craftDag(0.1),
-    targets: ['A'],
-    fuelCapacity: 100,
-    timeCapacityPerSlot: 1000,
-    slots: 3,
-    ownedStock: new Map<string, number>(),
-  } satisfies PlanProblem);
-}
+const modelOf = (options: LaunchOption[]) =>
+  buildModel(craftProblem(options, { fuelCapacity: 100, timeCapacityPerSlot: 1000 }));
 
 describe('dominance pruning', () => {
   it('drops an option another beats on every axis', () => {
@@ -32,8 +21,8 @@ describe('dominance pruning', () => {
   });
 
   it('refuses a dominator whose per-slot count no row bounds', () => {
-    // A zero-duration launch beats the other on every axis, but the slot row says nothing about how many
-    // of it fit, so absorbing could walk its column past the stand-in cap that does.
+    // The zero-duration launch beats the other on every axis, but the slot row puts no limit on how many fit. Taking
+    // on the other's launches could push its column past the stand-in cap.
     const model = modelOf([makeOpt(1, 0, [['B', 5]]), makeOpt(2, 10, [['B', 1]])]);
     expect(model.groups).toHaveLength(2);
   });
@@ -45,11 +34,11 @@ describe('dominance pruning', () => {
       makeOpt(3, 5, [['B', 2]]),
       makeOpt(1, 10, [['B', 1]]),
     ];
-    const key = (m: ReturnType<typeof modelOf>) =>
-      m.groups.map(g => [...g.fuelFractions, g.timeSeconds, ...g.yieldByItem].join(','));
+    const survivors = (options: LaunchOption[]) =>
+      modelOf(options).groups.map(g => [...g.fuelFractions, g.timeSeconds, ...g.yieldByItem].join(','));
 
-    const forward = key(modelOf(menu));
+    const forward = survivors(menu);
     expect(forward.length).toBeLessThan(menu.length);
-    expect(key(modelOf([...menu].reverse()))).toEqual(forward);
+    expect(survivors([...menu].reverse())).toEqual(forward);
   });
 });

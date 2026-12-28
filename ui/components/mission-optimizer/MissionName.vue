@@ -24,7 +24,7 @@
         <span class="ml-1 text-sm"
           >{{ mission.name }}
           <span v-if="target !== undefined" class="font-bold">
-            <template v-if="target !== 10000">
+            <template v-if="target !== ei.ArtifactSpec.Name.UNKNOWN">
               <img class="inline-flex h-6 w-6" :src="id2url(target, 32)" :alt="ei.ArtifactSpec.Name[target]" />
               {{
                 getTargetName(target)
@@ -47,8 +47,7 @@ import { defineComponent, PropType } from 'vue';
 
 import { ei, getTargetName, iconURL, MissionType, getImageUrlFromId as id2url } from 'lib';
 
-// Kept in this file rather than a shared module: Tailwind only scans `ui/**/*.vue` in the apps that
-// render this component, so the class names have to be spelled out where it can see them.
+// In this file, not a .ts module: the apps' Tailwind configs scan only the .vue files of `ui/`.
 function durationBorderClass(durationType: ei.MissionInfo.DurationType) {
   switch (durationType) {
     case ei.MissionInfo.DurationType.SHORT:

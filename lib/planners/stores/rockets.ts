@@ -82,9 +82,7 @@ export const useRocketsStore = defineStore('rockets', () => {
     return false;
   });
 
-  /**
-   * Max additional count for a given ship+duration, considering fuel committed elsewhere.
-   */
+  /** The highest count this mission can be set to, given the fuel the other queued missions take. */
   function maxForMission(ship: Spaceship, duration: DurationType): number {
     const fuelTank = useFuelTankStore();
     const fuels = FUEL_REQUIREMENTS[ship][duration];
@@ -96,7 +94,6 @@ export const useRocketsStore = defineStore('rockets', () => {
     for (const req of fuels) {
       if (PROFILE.tanklessFuelEggs.includes(req.egg)) continue;
 
-      // Budget = tank amount - (total committed for this egg EXCEPT this mission's own commitment)
       const othersCommitted = totalFuelCost.value[req.egg] - req.amount * currentCount;
       const available = fuelTank.fuelAmounts[req.egg] - othersCommitted;
       const possible = Math.floor(available / req.amount);

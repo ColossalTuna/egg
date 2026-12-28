@@ -1,5 +1,6 @@
-// Independent evaluator: the legendary probability of an integer launch allocation, re-derived from the
-// documented objective. A float simplex ranks candidates; an exact BigInt-rational simplex produces the asserted numbers.
+// The oracle's evaluator, which is also the arena's judge: the best legendary probability an integer launch allocation
+// allows, derived from the documented objective and not from production's evaluator. With one target the figure is
+// exact (`rational.ts`); with several it comes from a float Frank-Wolfe. See README.md, "The joint evaluator".
 
 import type { CraftBudget, LaunchOption, RecipeDAG } from 'lib/mission-optimizer/types';
 import { Frac } from './rational';
@@ -36,15 +37,16 @@ export function targetQ(inst: OracleInstance, target: string): number {
 interface LpTemplate {
   craftables: string[];
   items: string[];
-  // The budget row is last, so `items` still indexes the conservation rows one-for-one.
+  // One conservation row per item, then the golden egg row when there is a cap.
   constraintMatrix: number[][];
   objectiveCoefficients: number[];
-  budgetCapacity: number | null; // RHS of that row; null when uncapped
-  // The same two in exact arithmetic, built on first use.
+  budgetCapacity: number | null; // null when uncapped
+  // The same matrix and objective in exact arithmetic, built on first use.
   constraintMatrixFrac: Frac[][] | null;
   objectiveCoefficientsFrac: Frac[] | null;
 }
 
+// Keyed on identity, so an instance must not be changed after its first evaluation.
 const templateCache = new WeakMap<OracleInstance, LpTemplate>();
 
 function lpTemplate(inst: OracleInstance): LpTemplate {
@@ -108,7 +110,7 @@ function lpTemplate(inst: OracleInstance): LpTemplate {
       const price = budget.unitPrices.get(id) ?? 0;
       return Number.isFinite(price) && price > 0 ? price : 0;
     });
-    // No priced column is not a cap of zero: nothing here is known to cost anything, so nothing can consume the purse.
+    // With no priced craft there is nothing to cap, whatever the capacity.
     if (row.some(p => p > 0)) {
       constraintMatrix.push(row);
       budgetCapacity = budget.capacity;
@@ -136,12 +138,11 @@ function rhsFloat(template: LpTemplate, inv: ReadonlyMap<string, number>): numbe
 
 function rhsFrac(template: LpTemplate, inv: ReadonlyMap<string, Frac>): Frac[] {
   const b = template.items.map(item => inv.get(item) ?? Frac.ZERO);
-  // Prices and capacities are whole golden eggs, so the exact path stays exact.
   if (template.budgetCapacity !== null) b.push(Frac.fromNumber(template.budgetCapacity));
   return b;
 }
 
-function inventoryFor(inst: OracleInstance, allocation: number[]): Map<string, Frac> {
+function inventoryExact(inst: OracleInstance, allocation: number[]): Map<string, Frac> {
   const inv = new Map<string, Frac>();
   const bump = (item: string, amount: Frac) => {
     inv.set(item, (inv.get(item) ?? Frac.ZERO).add(amount));
@@ -161,33 +162,35 @@ function inventoryFor(inst: OracleInstance, allocation: number[]): Map<string, F
   return inv;
 }
 
-function directDrops(inst: OracleInstance, allocation: number[]): number {
+function inventoryFloat(inst: OracleInstance, allocation: number[]): Map<string, number> {
+  const inv = new Map(inst.ownedStock);
+  inst.options.forEach((opt, i) => {
+    if (!allocation[i]) return;
+    for (const [item, qty] of opt.yieldVector) {
+      inv.set(item, (inv.get(item) ?? 0) + allocation[i] * qty);
+    }
+  });
+  return inv;
+}
+
+// Expected legendary drops of `targets`, all together.
+function directDrops(inst: OracleInstance, allocation: number[], targets: string[]): number {
   let drops = 0;
   inst.options.forEach((opt, i) => {
-    for (const target of inst.targets) {
+    for (const target of targets) {
       drops += allocation[i] * (opt.legendaryYieldVector.get(target) ?? 0);
     }
   });
   return drops;
 }
 
+// `evaluateAllocation(...).score` in float arithmetic, for ranking.
 export function evaluateAllocationFloat(inst: OracleInstance, allocation: number[]): number {
   const template = lpTemplate(inst);
-  const inv = new Map<string, number>();
-  for (const [item, qty] of inst.ownedStock) {
-    inv.set(item, (inv.get(item) ?? 0) + qty);
-  }
-  inst.options.forEach((opt, i) => {
-    if (allocation[i] === 0) {
-      return;
-    }
-    for (const [item, qty] of opt.yieldVector) {
-      inv.set(item, (inv.get(item) ?? 0) + allocation[i] * qty);
-    }
-  });
+  const b = rhsFloat(template, inventoryFloat(inst, allocation));
   return (
-    simplexMaximizeFloat(template.constraintMatrix, rhsFloat(template, inv), template.objectiveCoefficients) +
-    directDrops(inst, allocation)
+    simplexMaximizeFloat(template.constraintMatrix, b, template.objectiveCoefficients) +
+    directDrops(inst, allocation, inst.targets)
   );
 }
 
@@ -197,11 +200,10 @@ export function evaluateAllocation(inst: OracleInstance, allocation: number[]): 
     template.constraintMatrixFrac = template.constraintMatrix.map(row => row.map(x => Frac.fromNumber(x)));
     template.objectiveCoefficientsFrac = template.objectiveCoefficients.map(x => Frac.fromNumber(x));
   }
-  const inv = inventoryFor(inst, allocation);
-  const b = rhsFrac(template, inv);
+  const b = rhsFrac(template, inventoryExact(inst, allocation));
 
   const lpScore = simplexMaximize(template.constraintMatrixFrac, b, template.objectiveCoefficientsFrac).toNumber();
-  const drops = directDrops(inst, allocation);
+  const drops = directDrops(inst, allocation, inst.targets);
   const score = lpScore + drops;
   return {
     score,
@@ -214,7 +216,7 @@ export function evaluateAllocation(inst: OracleInstance, allocation: number[]): 
 
 export interface OracleJointTargetResult {
   nodeId: string;
-  score: number; // Q_T * craftCount_T + direct-drop lambda_T
+  score: number; // Q_T * crafts_T + expected direct drops of T
   bestProbability: number; // 1 - exp(-score)
   expectedCrafts: number;
 }
@@ -224,43 +226,17 @@ export interface OracleJointEvaluation {
   perTarget: OracleJointTargetResult[];
 }
 
-function directDropsFor(inst: OracleInstance, allocation: number[], target: string): number {
-  let drops = 0;
-  inst.options.forEach((opt, i) => {
-    drops += allocation[i] * (opt.legendaryYieldVector.get(target) ?? 0);
-  });
-  return drops;
-}
-
-function logHitProbability(s: number): number {
-  return s > 0 ? Math.log(-Math.expm1(-s)) : -Infinity;
-}
-
-function inventoryFloat(inst: OracleInstance, allocation: number[]): Map<string, number> {
-  const inv = new Map<string, number>();
-  for (const [item, qty] of inst.ownedStock) {
-    inv.set(item, (inv.get(item) ?? 0) + qty);
-  }
-  inst.options.forEach((opt, i) => {
-    if (!allocation[i]) return;
-    for (const [item, qty] of opt.yieldVector) {
-      inv.set(item, (inv.get(item) ?? 0) + allocation[i] * qty);
-    }
-  });
-  return inv;
-}
-
 const GOLDEN = (Math.sqrt(5) - 1) / 2;
 
-// argmax of a unimodal (here: concave) f over [0, 1].
-function goldenSectionArgmax(f: (x: number) => number, iters = 80): number {
+// argmax over [0, 1] of a function that rises and then falls.
+function goldenSectionArgmax(f: (x: number) => number, iterations: number): number {
   let a = 0;
   let b = 1;
   let c = b - GOLDEN * (b - a);
   let d = a + GOLDEN * (b - a);
   let fc = f(c);
   let fd = f(d);
-  for (let i = 0; i < iters; i++) {
+  for (let i = 0; i < iterations; i++) {
     if (fc >= fd) {
       b = d;
       d = c;
@@ -278,57 +254,63 @@ function goldenSectionArgmax(f: (x: number) => number, iters = 80): number {
   return (a + b) / 2;
 }
 
-interface FrontierVertexFloat {
-  scores: number[];
-  primal: number[];
+function logHitProbability(s: number): number {
+  return s > 0 ? Math.log(-Math.expm1(-s)) : -Infinity;
 }
 
-function solveWeightedFloat(
-  template: LpTemplate,
-  b: number[],
-  idxs: number[],
-  Qs: number[],
-  weights: number[]
-): FrontierVertexFloat {
-  const c = new Array<number>(template.craftables.length).fill(0);
-  for (let i = 0; i < idxs.length; i++) {
-    c[idxs[i]] = weights[i] * Qs[i];
-  }
-  const { primal } = simplexMaximizeFloatFull(template.constraintMatrix, b, c);
-  const scores = idxs.map((idx, i) => Qs[i] * primal[idx]);
-  return { scores, primal };
-}
-
-function jointGPrime(s: number): number {
+// The derivative of `logHitProbability`, capped because it is infinite at 0.
+function logHitSlope(s: number): number {
   const CAP = 1e12;
   return s <= 0 ? CAP : Math.min(1 / Math.expm1(s), CAP);
 }
 
-interface JointOptimum {
-  scores: number[]; // s_i = Q_i * craft_i + lambda_i, per target
-  crafts: number[];
-  logProb: number; // sum_i logHitProbability(s_i)
+// The craft split of two or more targets, for one allocation. The arrays are parallel to `inst.targets`.
+interface JointProblem {
+  template: LpTemplate;
+  b: number[];
+  columns: number[]; // each target's column in the template
+  Qs: number[];
+  lambdas: number[]; // expected direct drops
 }
 
-function optimizeJointFloat(
-  template: LpTemplate,
-  b: number[],
-  idxs: number[],
-  Qs: number[],
-  lambdas: number[]
-): JointOptimum {
-  const n = idxs.length;
-  interface ActiveVertex {
-    crafts: number[];
-    weight: number;
+function jointProblem(inst: OracleInstance, allocation: number[]): JointProblem {
+  if (inst.targets.length < 2) {
+    throw new Error(`jointProblem requires 2+ targets (got ${inst.targets.length}); one target is a single LP`);
   }
-  const active: ActiveVertex[] = [];
-  for (let i = 0; i < n; i++) {
-    const weights = new Array<number>(n).fill(0);
-    weights[i] = 1;
-    const vertex = solveWeightedFloat(template, b, idxs, Qs, weights);
-    active.push({ crafts: idxs.map(idx => vertex.primal[idx]), weight: 1 / n });
-  }
+  const template = lpTemplate(inst);
+  return {
+    template,
+    b: rhsFloat(template, inventoryFloat(inst, allocation)),
+    columns: inst.targets.map(t => template.craftables.indexOf(t)),
+    Qs: inst.targets.map(t => targetQ(inst, t)),
+    lambdas: inst.targets.map(t => directDrops(inst, allocation, [t])),
+  };
+}
+
+const FW_MAX_ITERATIONS = 2000;
+const FW_GAP_TOL = 1e-12;
+const LINE_SEARCH_ITERATIONS = 100;
+// Vertices closer than this are one vertex, and a vertex weighing less than this is dropped.
+const VERTEX_TOL = 1e-9;
+
+// Away-step Frank-Wolfe on the sum over targets of `logHitProbability(Q * crafts + lambda)`, started from the centroid
+// of the vertices that craft the most of one target each. See README.md, "The joint evaluator".
+function optimizeJointFloat(problem: JointProblem): { scores: number[]; crafts: number[] } {
+  const { template, b, columns, Qs, lambdas } = problem;
+  const n = columns.length;
+
+  // The crafts per target at the vertex that maximizes a linear objective over them.
+  const vertexFor = (objective: number[]): number[] => {
+    const c = new Array<number>(template.craftables.length).fill(0);
+    columns.forEach((column, i) => {
+      c[column] = objective[i];
+    });
+    const { primal } = simplexMaximizeFloatFull(template.constraintMatrix, b, c);
+    return columns.map(column => primal[column]);
+  };
+
+  // The point is the weighted mean of the active vertices.
+  const active = Qs.map((_, i) => ({ crafts: vertexFor(Qs.map((Q, j) => (j === i ? 1 : 0) * Q)), weight: 1 / n }));
   const crafts = new Array<number>(n).fill(0);
   const recomputeCrafts = () => {
     crafts.fill(0);
@@ -338,59 +320,50 @@ function optimizeJointFloat(
   };
   recomputeCrafts();
 
-  const VERTEX_TOL = 1e-9; // treat two vertices closer than this as identical
   const sameVertex = (a: number[], v: number[]) => a.every((ai, i) => Math.abs(ai - v[i]) < VERTEX_TOL);
   const dot = (grad: number[], v: number[]) => grad.reduce((s, g, i) => s + g * v[i], 0);
 
-  const GAP_TOL = 1e-12;
-  for (let iter = 0; iter < 2000; iter++) {
-    const scores = crafts.map((craft, i) => Qs[i] * craft + lambdas[i]);
-    const grad = scores.map((s, i) => jointGPrime(s) * Qs[i]);
-    const c = new Array<number>(template.craftables.length).fill(0);
-    for (let i = 0; i < n; i++) c[idxs[i]] = grad[i];
-    const { primal } = simplexMaximizeFloatFull(template.constraintMatrix, b, c);
-    const fwVertex = idxs.map(idx => primal[idx]);
+  for (let iter = 0; iter < FW_MAX_ITERATIONS; iter++) {
+    const grad = crafts.map((craft, i) => logHitSlope(Qs[i] * craft + lambdas[i]) * Qs[i]);
+    const towards = vertexFor(grad);
 
-    // FW duality gap: an upper bound on distance to the optimum.
-    const gDotX = dot(grad, crafts);
-    const gap = dot(grad, fwVertex) - gDotX;
-    if (gap < GAP_TOL) break;
+    // An upper bound on the distance to the optimum.
+    const gradDotCrafts = dot(grad, crafts);
+    const gap = dot(grad, towards) - gradDotCrafts;
+    if (gap < FW_GAP_TOL) break;
 
-    let awayIdx = 0;
-    let awayDotVal = Infinity;
-    for (let k = 0; k < active.length; k++) {
-      const v = dot(grad, active[k].crafts);
-      if (v < awayDotVal) {
-        awayDotVal = v;
-        awayIdx = k;
+    let away = active[0];
+    let awayDot = Infinity;
+    for (const av of active) {
+      const v = dot(grad, av.crafts);
+      if (v < awayDot) {
+        awayDot = v;
+        away = av;
       }
     }
 
-    const fwDot = dot(grad, fwVertex) - gDotX; // == gap
-    const awayDot = gDotX - awayDotVal;
-    const away = active[awayIdx];
-    const useFw = fwDot >= awayDot;
-    const dir = useFw ? fwVertex.map((v, i) => v - crafts[i]) : crafts.map((cx, i) => cx - away.crafts[i]);
-    const gammaMax = useFw ? 1 : away.weight / (1 - away.weight);
-
-    const phi = (u: number) => {
-      const gamma = u * gammaMax;
+    // Move toward the best vertex, or away from the worst active one, whichever climbs faster.
+    const forward = gap >= gradDotCrafts - awayDot;
+    const direction = forward ? towards.map((v, i) => v - crafts[i]) : crafts.map((v, i) => v - away.crafts[i]);
+    const maxStep = forward ? 1 : away.weight / (1 - away.weight);
+    const logProbabilityAt = (fraction: number) => {
+      const step = fraction * maxStep;
       let total = 0;
       for (let i = 0; i < n; i++) {
-        total += logHitProbability(Qs[i] * (crafts[i] + gamma * dir[i]) + lambdas[i]);
+        total += logHitProbability(Qs[i] * (crafts[i] + step * direction[i]) + lambdas[i]);
       }
       return total;
     };
-    const gamma = goldenSectionArgmax(phi, 100) * gammaMax;
+    const step = goldenSectionArgmax(logProbabilityAt, LINE_SEARCH_ITERATIONS) * maxStep;
 
-    if (useFw) {
-      for (const av of active) av.weight *= 1 - gamma;
-      const hit = active.find(av => sameVertex(av.crafts, fwVertex));
-      if (hit) hit.weight += gamma;
-      else active.push({ crafts: fwVertex, weight: gamma });
+    if (forward) {
+      for (const av of active) av.weight *= 1 - step;
+      const known = active.find(av => sameVertex(av.crafts, towards));
+      if (known) known.weight += step;
+      else active.push({ crafts: towards, weight: step });
     } else {
-      for (const av of active) av.weight *= 1 + gamma;
-      away.weight -= gamma;
+      for (const av of active) av.weight *= 1 + step;
+      away.weight -= step;
     }
     for (let k = active.length - 1; k >= 0; k--) {
       if (active[k].weight <= VERTEX_TOL) active.splice(k, 1);
@@ -398,46 +371,16 @@ function optimizeJointFloat(
     recomputeCrafts();
   }
 
-  const scores = crafts.map((craft, i) => Qs[i] * craft + lambdas[i]);
-  let logProb = 0;
-  for (const s of scores) {
-    logProb += logHitProbability(s);
-  }
-  return { scores, crafts, logProb };
-}
-
-function jointContext(inst: OracleInstance): {
-  template: LpTemplate;
-  idxs: number[];
-  Qs: number[];
-  targets: string[];
-} {
-  // n=1 never reaches here: both entry points short-circuit to the union evaluator.
-  if (inst.targets.length < 2) {
-    throw new Error(
-      `jointContext requires 2+ targets (got ${inst.targets.length}); n=1 short-circuits to the union evaluator`
-    );
-  }
-  const template = lpTemplate(inst);
-  const idxs = inst.targets.map(t => template.craftables.indexOf(t));
-  const missing = idxs.findIndex(idx => idx === -1);
-  if (missing !== -1) {
-    throw new Error(`target ${inst.targets[missing]} is not craftable`);
-  }
-  const Qs = inst.targets.map(t => targetQ(inst, t));
-  return { template, idxs, Qs, targets: inst.targets };
+  return { scores: crafts.map((craft, i) => Qs[i] * craft + lambdas[i]), crafts };
 }
 
 export function evaluateAllocationJointFloat(inst: OracleInstance, allocation: number[]): number {
   if (inst.targets.length === 1) {
     return 1 - Math.exp(-evaluateAllocationFloat(inst, allocation));
   }
-  const { template, idxs, Qs, targets } = jointContext(inst);
-  const inv = inventoryFloat(inst, allocation);
-  const b = rhsFloat(template, inv);
-  const lambdas = targets.map(t => directDropsFor(inst, allocation, t));
-  const { logProb } = optimizeJointFloat(template, b, idxs, Qs, lambdas);
-  return Math.exp(logProb);
+  let logProbability = 0;
+  for (const s of optimizeJointFloat(jointProblem(inst, allocation)).scores) logProbability += logHitProbability(s);
+  return Math.exp(logProbability);
 }
 
 export function evaluateAllocationJoint(inst: OracleInstance, allocation: number[]): OracleJointEvaluation {
@@ -456,19 +399,13 @@ export function evaluateAllocationJoint(inst: OracleInstance, allocation: number
     };
   }
 
-  const { template, idxs, Qs, targets } = jointContext(inst);
-  const inv = inventoryFloat(inst, allocation);
-  const b = rhsFloat(template, inv);
-  const lambdas = targets.map(t => directDropsFor(inst, allocation, t));
-
-  const opt = optimizeJointFloat(template, b, idxs, Qs, lambdas);
+  const { scores, crafts } = optimizeJointFloat(jointProblem(inst, allocation));
   let jointProbability = 1;
-  const perTarget: OracleJointTargetResult[] = targets.map((nodeId, i) => {
-    const score = opt.scores[i];
+  const perTarget = inst.targets.map((nodeId, i) => {
+    const score = scores[i];
     const bestProbability = score > 0 ? 1 - Math.exp(-score) : 0;
     jointProbability *= bestProbability;
-    return { nodeId, score, bestProbability, expectedCrafts: opt.crafts[i] };
+    return { nodeId, score, bestProbability, expectedCrafts: crafts[i] };
   });
-
   return { jointProbability, perTarget };
 }

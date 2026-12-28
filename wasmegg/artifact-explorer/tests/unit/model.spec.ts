@@ -1,35 +1,35 @@
-// Regression coverage for the quantity guard in `buildModel`: a non-finite inventory
-// or yield must not reach the LP matrix. Asserted through a solve, not the matrix.
+// What the solver does with awkward inputs: non-finite quantities, tangent grids that cannot be built, float rounding
+// in launch counts, and a target listed twice.
 
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_TUNING, envelopeErrorNats, logGrid, solveWith } from 'lib/mission-optimizer/solver/solve';
+import { DEFAULT_TUNING, logGrid, solveWith } from 'lib/mission-optimizer/solver/solve';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
-import { makeNode, makeOpt } from './spec-helpers';
-import type { RecipeDAG } from 'lib/mission-optimizer/types';
+import { craftProblem, envelopeErrorNats, makeNode, makeOpt } from './spec-helpers';
+import type { LaunchOption, RecipeDAG } from 'lib/mission-optimizer/types';
 import { maxLaunches } from 'lib/mission-optimizer/solver/model';
 import type { PlanProblem } from 'lib/mission-optimizer/solver/types';
+
+const solve = await loadHighs();
 
 const dag: RecipeDAG = new Map([
   ['A1', makeNode('A1', false, [['B1', 1]], 0.5)],
   ['B1', makeNode('B1', true)],
 ]);
 
-describe('buildModel rejects non-finite quantities the way it rejects non-finite costs', () => {
-  it('a solve survives Infinity in yieldVector, legendaryYieldVector, and ownedStock together', async () => {
-    const solve = await loadHighs();
-    const problem: PlanProblem = {
-      options: [
-        makeOpt(1, 1, [['B1', Infinity]]), // dropped: non-finite yield
-        makeOpt(1, 1, [], [['A1', Infinity]]), // dropped: non-finite legendary yield
+const problemOf = (options: LaunchOption[], fuelCapacity: number, over: Partial<PlanProblem> = {}) =>
+  craftProblem(options, { dag, targets: ['A1'], fuelCapacity, timeCapacityPerSlot: 1000, ...over });
+
+describe('non-finite yields and stock', () => {
+  it('drop the option, count as nothing owned, and leave the rest of the plan intact', () => {
+    const problem = problemOf(
+      [
+        makeOpt(1, 1, [['B1', Infinity]]),
+        makeOpt(1, 1, [], [['A1', Infinity]]),
         makeOpt(1, 1, [['B1', 1]]), // the only usable option
       ],
-      dag,
-      targets: ['A1'],
-      fuelCapacity: 60,
-      timeCapacityPerSlot: 1000,
-      slots: 3,
-      ownedStock: new Map([['B1', NaN]]), // clamped to 0
-    };
+      60,
+      { ownedStock: new Map([['B1', NaN]]) }
+    );
     const result = solveWith(problem, solve);
     expect(result.allocation).toHaveLength(problem.options.length);
     expect(result.allocation.every(n => Number.isFinite(n) && n >= 0)).toBe(true);
@@ -39,7 +39,7 @@ describe('buildModel rejects non-finite quantities the way it rejects non-finite
   });
 });
 
-describe('the default tangent grid stays inside its stated envelope error', () => {
+describe('the default tangent grid', () => {
   it('starts at 1, stays in (0, 1], and errs by under 2e-3 nats', () => {
     const sigmaGrid = DEFAULT_TUNING.sigmaGrid;
     expect(sigmaGrid[0]).toBeCloseTo(1, 12);
@@ -50,16 +50,16 @@ describe('the default tangent grid stays inside its stated envelope error', () =
   });
 });
 
-describe('maxLaunches counts launches, not reciprocals', () => {
-  it('fits 93 one-second missions into 93 seconds', () => {
-    // `Math.floor(1 / (1 / 93))` is 93 only by luck of rounding; at 1/97 the same expression is 96.
-    for (const seconds of [93, 97, 49, 3, 7]) {
-      expect(maxLaunches(seconds, seconds / seconds)).toBe(seconds);
-      expect(maxLaunches(1, 1 / seconds)).toBe(seconds);
+describe('maxLaunches', () => {
+  it('fits exactly n launches of a capacity’s nth part, whatever 1/n rounds to', () => {
+    // `Math.floor(1 / (1 / 93))` is 92.
+    for (const n of [93, 97, 49, 3, 7]) {
+      expect(maxLaunches(n, 1)).toBe(n);
+      expect(maxLaunches(1, 1 / n)).toBe(n);
     }
   });
 
-  it('never returns a count the capacity cannot pay for', () => {
+  it('returns the largest count the capacity can pay for', () => {
     for (const [capacity, unit] of [
       [1000, 3.3],
       [2.5, 1],
@@ -73,7 +73,7 @@ describe('maxLaunches counts launches, not reciprocals', () => {
   });
 });
 
-describe('the tangent grid rejects a tuning it cannot build', () => {
+describe('logGrid', () => {
   it.each([1, 0, -3, 2.5, NaN])('refuses %p points', count => {
     expect(() => logGrid(1e-2, count)).toThrow(/at least 2 points/);
   });
@@ -83,20 +83,11 @@ describe('the tangent grid rejects a tuning it cannot build', () => {
   });
 });
 
-describe('a target asked for twice is one target', () => {
-  it('does not square its own probability into the reported joint', async () => {
-    const solve = await loadHighs();
-    const problemOf = (targets: string[]): PlanProblem => ({
-      options: [makeOpt(1, 1, [['B1', 4]])],
-      dag,
-      targets,
-      fuelCapacity: 20,
-      timeCapacityPerSlot: 1000,
-      slots: 3,
-      ownedStock: new Map(),
-    });
-    const once = solveWith(problemOf(['A1']), solve, DEFAULT_TUNING, { report: true });
-    const twice = solveWith(problemOf(['A1', 'A1']), solve, DEFAULT_TUNING, { report: true });
+describe('a target listed twice', () => {
+  it('counts once in the joint probability', () => {
+    const options = [makeOpt(1, 1, [['B1', 4]])];
+    const once = solveWith(problemOf(options, 20), solve, undefined, { report: true });
+    const twice = solveWith(problemOf(options, 20, { targets: ['A1', 'A1'] }), solve, undefined, { report: true });
     expect(once.reported!.jointProbability).toBeGreaterThan(0);
     expect(twice.reported!.jointProbability).toBe(once.reported!.jointProbability);
     expect(twice.allocation).toEqual(once.allocation);

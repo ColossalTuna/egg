@@ -1,11 +1,13 @@
-// Seeded instance generator for the oracle harness. Instances are built from real game data; the
-// generator chooses only the targets, the option subset, the budgets and the owned inventory.
+// Seeded instance generator for the oracle. Recipes, launch options and probabilities are real game data; the generator
+// chooses the targets, the option subset, the budgets and the owned inventory.
+//
+// Seeds are data, because failures are reported by family and seed: the draws and their order must not change.
 
-import { perfectShipsConfig } from 'lib';
+import { allPossibleTiers, perfectShipsConfig } from 'lib';
 import type { LaunchOption, RecipeDAG } from 'lib/mission-optimizer/types';
 import { buildRecipeDag } from '@/lib';
 import { enumerateLaunchOptions } from 'lib/mission-optimizer/problem-inputs';
-import { artifactTiers } from '@/lib/artifacts';
+import { cmpArtifactTiers } from '@/lib/artifacts';
 import { countFeasible } from './enumerate';
 import type { OracleInstance } from './evaluate';
 
@@ -45,8 +47,7 @@ function dyadic(rng: Rng, lo: number, hi: number, denom = 4): number {
 }
 
 export function pick<T>(rng: Rng, items: T[]): T {
-  // An empty pool would draw `undefined` and hand it on as a `T`, surfacing far
-  // from the caller that emptied it.
+  // An empty pool would return `undefined` as a `T`, and fail far from the caller that emptied it.
   if (items.length === 0) throw new RangeError('pick from an empty collection');
   return items[randInt(rng, 0, items.length - 1)];
 }
@@ -60,22 +61,15 @@ function sample<T>(rng: Rng, items: T[], count: number): T[] {
   return out;
 }
 
-// Real artifacts that can actually come out legendary from a craft.
+// The artifacts that a craft can make legendary.
 let candidateTargetsMemo: string[] | null = null;
 export function candidateTargets(): string[] {
   if (candidateTargetsMemo === null) {
-    candidateTargetsMemo = artifactTiers
+    candidateTargetsMemo = [...allPossibleTiers]
+      .sort(cmpArtifactTiers)
       .filter(tier => tier.craftable)
       .map(tier => tier.id)
-      .filter(id => {
-        try {
-          // craftChance throws for tiers that cannot be legendary at all
-          const dag = buildRecipeDag([id], 30, null, 0);
-          return dag.get(id)!.legendaryCraftProbability > 0;
-        } catch {
-          return false;
-        }
-      });
+      .filter(id => buildRecipeDag([id], 30, null, 0).get(id)!.legendaryCraftProbability > 0);
     if (candidateTargetsMemo.length === 0) {
       throw new Error('no real craftable-legendary targets found in game data');
     }
@@ -86,8 +80,7 @@ export function candidateTargets(): string[] {
 interface RealPool {
   dag: RecipeDAG;
   targets: string[];
-  options: LaunchOption[]; // all real options, as production would offer them
-  contributingOptions: LaunchOption[]; // options that can contribute anything at all
+  contributingOptions: LaunchOption[]; // the launch options with any yield at all
 }
 
 const poolCache = new Map<string, RealPool>();
@@ -96,8 +89,7 @@ function getPool(targets: string[], craftingLevel: number): RealPool {
   let pool = poolCache.get(key);
   if (!pool) {
     const dag = buildRecipeDag(targets, craftingLevel, null, 0);
-    // keep one option per (fuel, time, target) triple: the solver's output
-    // carries nothing else to tell colliding missions apart
+    // One option per (fuel, time, target): the specs map the solver's plan back onto the options by these three.
     const seen = new Set<string>();
     const options = enumerateLaunchOptions(perfectShipsConfig, dag).filter(o => {
       const tripleKey = `${o.actualFuel}:${o.actualTime}:${o.targetAfxId}`;
@@ -110,7 +102,6 @@ function getPool(targets: string[], craftingLevel: number): RealPool {
     pool = {
       dag,
       targets,
-      options,
       contributingOptions: options.filter(o => o.yieldVector.size > 0 || o.legendaryYieldVector.size > 0),
     };
     poolCache.set(key, pool);
@@ -119,8 +110,7 @@ function getPool(targets: string[], craftingLevel: number): RealPool {
 }
 
 function pickLevel(rng: Rng, targets: string[]): number {
-  // low crafting levels can zero out the legendary chance for some targets;
-  // fall back to max level rather than emit a degenerate instance
+  // A low crafting level can leave a target with no legendary chance.
   for (const level of sample(rng, CRAFTING_LEVELS, CRAFTING_LEVELS.length)) {
     const dag = buildRecipeDag(targets, level, null, 0);
     if (targets.every(t => dag.get(t)!.legendaryCraftProbability > 0)) {
@@ -130,16 +120,28 @@ function pickLevel(rng: Rng, targets: string[]): number {
   return 30;
 }
 
-function maybeOwnedStock(rng: Rng, dag: RecipeDAG, targets: string[]): Map<string, number> {
+function singleTargetPool(rng: Rng): RealPool {
+  const targets = [pick(rng, candidateTargets())];
+  return getPool(targets, pickLevel(rng, targets));
+}
+
+function ingredientsOf(pool: RealPool): string[] {
+  return [...pool.dag.keys()].filter(id => !pool.targets.includes(id));
+}
+
+function maybeOwnedStock(rng: Rng, pool: RealPool): Map<string, number> {
   const base = new Map<string, number>();
   if (rng() < 0.5) {
-    const roots = new Set(targets);
-    const items = [...dag.keys()].filter(id => !roots.has(id));
+    const items = ingredientsOf(pool);
     for (const item of sample(rng, items, randInt(rng, 1, Math.min(3, items.length)))) {
       base.set(item, randInt(rng, 1, 40));
     }
   }
   return base;
+}
+
+function optionsByFuel(pool: RealPool): LaunchOption[] {
+  return pool.contributingOptions.filter(o => o.actualFuel > 0).sort((a, b) => a.actualFuel - b.actualFuel);
 }
 
 function minPositiveFuel(options: LaunchOption[]): number {
@@ -161,14 +163,12 @@ function finalize(
   ownedStock: Map<string, number>,
   minFeasible = 24
 ): OracleInstance | null {
-  // unique (fuel, time, target) triples are the precondition for mapping the
-  // solver's choiceHistory back onto input options
+  // See `getPool`: the triples have to be unique.
   const keys = new Set(options.map(o => `${o.actualFuel}:${o.actualTime}:${o.targetAfxId}`));
   if (keys.size !== options.length) {
     throw new Error(`${label} seed ${seed}: duplicate option cost/target triple`);
   }
-  // Never let the horizon fall below the longest chosen mission, which could
-  // then never fit any slot.
+  // A horizon below the longest mission would leave it unlaunchable.
   const maxDur = Math.max(...options.map(o => o.actualTime));
   let fuel = fuelCapacity;
   let time = Math.max(timeCapacityPerSlot, maxDur);
@@ -185,7 +185,7 @@ function finalize(
     };
     const count = countFeasible(inst, FEASIBLE_CAP);
     if (count !== null) {
-      // reject near-decision-free instances rather than dilute the campaign
+      // Too few feasible plans leave nothing to decide.
       return count >= minFeasible ? inst : null;
     }
     fuel *= 0.7;
@@ -194,8 +194,7 @@ function finalize(
   return null;
 }
 
-// Price a random basket of the subset's own options and add a little slack,
-// so mixed plans are affordable and the instance poses a real decision.
+// Budgets that pay for a random basket of the options plus up to half as much again, so that a plan can mix them.
 function basketBudgets(rng: Rng, options: LaunchOption[]): [number, number] {
   const counts = options.map(() => randInt(rng, 0, 3));
   const [a, b] = sample(
@@ -208,17 +207,14 @@ function basketBudgets(rng: Rng, options: LaunchOption[]): [number, number] {
     counts[b] = Math.max(1, counts[b]);
   }
   const fuel = counts.reduce((s, k, i) => s + k * options[i].actualFuel, 0);
-  // per-slot horizon: a third of the basket's mission-seconds, but at least
-  // the longest single mission
   const totalSeconds = counts.reduce((s, k, i) => s + k * options[i].actualTime, 0);
   const maxDur = Math.max(...options.map(o => o.actualTime));
   const time = Math.max(maxDur, totalSeconds / NUM_SLOTS);
   return [fuel * dyadic(rng, 1, 1.5, 8), time * dyadic(rng, 1, 1.5, 8)];
 }
 
-// Sample within a fuel-cost band of a random pivot: real missions span many
-// orders of magnitude, and an unbanded sample leaves most of the subset
-// unaffordable under any enumerable budget.
+// Samples options whose fuel costs are within a factor of 32 of a random one. Costs span many orders of magnitude, so
+// an unrestricted sample would be mostly unaffordable under any budget small enough to enumerate.
 function bandSample(rng: Rng, contributingOptions: LaunchOption[], count: number): LaunchOption[] {
   const positive = contributingOptions.filter(o => o.actualFuel > 0);
   if (positive.length === 0) {
@@ -251,14 +247,13 @@ export function generateInstance(family: Family, seed: number): OracleInstance |
         return null;
       }
       const [fuel, time] = basketBudgets(rng, options);
-      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool.dag, targets));
+      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool));
     }
 
     case 'cheap-filler': {
-      // budget leaves a remainder only the cheap mission can use
-      const targets = [pick(rng, candidateTargets())];
-      const pool = getPool(targets, pickLevel(rng, targets));
-      const byFuel = pool.contributingOptions.filter(o => o.actualFuel > 0).sort((a, b) => a.actualFuel - b.actualFuel);
+      // The fuel budget leaves a remainder that only the cheap mission can use.
+      const pool = singleTargetPool(rng);
+      const byFuel = optionsByFuel(pool);
       if (byFuel.length < 3) {
         return null;
       }
@@ -276,14 +271,13 @@ export function generateInstance(family: Family, seed: number): OracleInstance |
       }
       const fuel = expensive.actualFuel * (randInt(rng, 2, 4) + dyadic(rng, 0.1, 0.9, 16));
       const time = Math.max(...options.map(o => o.actualTime)) * dyadic(rng, 3, 10);
-      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool.dag, targets));
+      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool));
     }
 
     case 'near-tie': {
-      // the two real missions with the closest fuel costs
-      const targets = [pick(rng, candidateTargets())];
-      const pool = getPool(targets, pickLevel(rng, targets));
-      const byFuel = pool.contributingOptions.filter(o => o.actualFuel > 0).sort((a, b) => a.actualFuel - b.actualFuel);
+      // Two missions of nearly equal fuel cost, and sometimes a third.
+      const pool = singleTargetPool(rng);
+      const byFuel = optionsByFuel(pool);
       if (byFuel.length < 3) {
         return null;
       }
@@ -303,36 +297,32 @@ export function generateInstance(family: Family, seed: number): OracleInstance |
       const third = pick(rng, byFuel);
       const options = bestPair[0] === third || bestPair[1] === third ? [...bestPair] : [...bestPair, third];
       const [fuel, time] = basketBudgets(rng, options);
-      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool.dag, targets));
+      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool));
     }
 
     case 'chunky-knapsack': {
-      // only expensive missions under a tight budget: stepped payoffs stress
-      // searches that assume approximate concavity
-      const targets = [pick(rng, candidateTargets())];
-      const pool = getPool(targets, pickLevel(rng, targets));
-      const byFuel = pool.contributingOptions.filter(o => o.actualFuel > 0).sort((a, b) => a.actualFuel - b.actualFuel);
+      // Expensive missions under a tight budget, where the payoff moves in large steps.
+      const pool = singleTargetPool(rng);
+      const byFuel = optionsByFuel(pool);
       if (byFuel.length < 4) {
         return null;
       }
       const upperHalf = byFuel.slice(Math.floor(byFuel.length / 2));
       const options = sample(rng, upperHalf, Math.min(randInt(rng, 3, 4), upperHalf.length));
       const [fuel, time] = basketBudgets(rng, options);
-      return finalize(family, seed, pool, options, fuel * 0.75, time * 0.75, maybeOwnedStock(rng, pool.dag, targets));
+      return finalize(family, seed, pool, options, fuel * 0.75, time * 0.75, maybeOwnedStock(rng, pool));
     }
 
     case 'edge': {
-      const targets = [pick(rng, candidateTargets())];
-      const pool = getPool(targets, pickLevel(rng, targets));
+      const pool = singleTargetPool(rng);
       if (pool.contributingOptions.length < 2) {
         return null;
       }
       const variant = seed % 5;
       if (variant === 0) {
-        // nothing can launch: answer comes purely from owned inventory
+        // No fuel, so the answer comes from the owned inventory.
         const base = new Map<string, number>();
-        const roots = new Set(targets);
-        for (const item of [...pool.dag.keys()].filter(id => !roots.has(id))) {
+        for (const item of ingredientsOf(pool)) {
           if (rng() < 0.7) {
             base.set(item, randInt(rng, 1, 30));
           }
@@ -349,7 +339,7 @@ export function generateInstance(family: Family, seed: number): OracleInstance |
         );
       }
       if (variant === 1) {
-        // budgets positive but below every option's cost
+        // Budgets below every option's cost.
         const options = sample(rng, pool.contributingOptions, 2);
         return finalize(
           family,
@@ -358,12 +348,12 @@ export function generateInstance(family: Family, seed: number): OracleInstance |
           options,
           minPositiveFuel(options) * 0.5,
           minTime(options) * 0.5,
-          maybeOwnedStock(rng, pool.dag, targets),
+          maybeOwnedStock(rng, pool),
           0
         );
       }
       if (variant === 2) {
-        // single mission, fuel budget an exact multiple of its cost
+        // One mission, and a fuel budget that is an exact multiple of its cost.
         const opt = pick(
           rng,
           pool.contributingOptions.filter(o => o.actualFuel > 0)
@@ -375,24 +365,24 @@ export function generateInstance(family: Family, seed: number): OracleInstance |
           [opt],
           opt.actualFuel * randInt(rng, 1, 8),
           opt.actualTime * 20,
-          maybeOwnedStock(rng, pool.dag, targets),
+          maybeOwnedStock(rng, pool),
           0
         );
       }
       if (variant === 3) {
-        // prefer a mission with observed direct legendary drops
+        // A mission that drops legendaries directly, when there is one.
         const droppy = pool.contributingOptions.filter(o => o.legendaryYieldVector.size > 0);
         const first = droppy.length > 0 ? pick(rng, droppy) : pick(rng, pool.contributingOptions);
         const second = pick(rng, pool.contributingOptions);
         const options = first === second ? [first] : [first, second];
         const [fuel, time] = basketBudgets(rng, options);
-        return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool.dag, targets), 0);
+        return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool), 0);
       }
-      // time budget binding, fuel effectively unconstrained
+      // Time binds and fuel does not.
       const options = bandSample(rng, pool.contributingOptions, Math.min(3, pool.contributingOptions.length));
       const fuel = options.reduce((total, o) => total + o.actualFuel, 0) * 100;
       const time = minTime(options) * dyadic(rng, 1, 6);
-      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool.dag, targets), 0);
+      return finalize(family, seed, pool, options, fuel, time, maybeOwnedStock(rng, pool), 0);
     }
   }
 }

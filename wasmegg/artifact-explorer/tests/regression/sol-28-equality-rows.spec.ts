@@ -1,3 +1,5 @@
+// SOL-28: `highs.ts` writes a row whose two bounds are equal as one equality, so equal infinite bounds would be written
+// as an equality with infinity. No row may have them, and the only equality rows are `= 0`.
 import { describe, it, expect } from 'vitest';
 import { buildModel } from 'lib/mission-optimizer/solver/model';
 import { buildOaMilp, effectiveQs, scaleLps } from 'lib/mission-optimizer/solver/milp';
@@ -40,8 +42,8 @@ function problems(): PlanProblem[] {
   ];
 }
 
-describe('SOL-28 equality rows are only (0, 0)', () => {
-  it('every lo === up row built by scaleLps / buildOaMilp is exactly zero-bounded, and nothing is +-inf equal', () => {
+describe('SOL-28 equality rows', () => {
+  it('have bounds of 0 in every LP and MILP the solver builds', () => {
     for (const p of problems()) {
       const model = buildModel(p);
       const qs = effectiveQs(model);

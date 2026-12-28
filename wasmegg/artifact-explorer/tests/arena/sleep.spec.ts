@@ -1,5 +1,4 @@
-// Spec for `sleep.ts`, the arena's sleep model: which variants a launch splits into and what a slot holds.
-// Pinned because it is part of the goalpost: a variant rule that drifted would move every sleep-on score.
+// The arena's sleep model: which variants a launch splits into, and what a slot holds.
 
 import { describe, expect, it } from 'vitest';
 import { DAY_SECONDS, sleepCapacity, sleepVariants, startVariants, wakeOffsetOf } from './sleep';
@@ -15,7 +14,7 @@ interface Opt {
 
 const opt = (hours: number, rawHours = hours): Opt => ({ id: 'x', actualTime: hours * H, rawTime: rawHours * H });
 
-// Each variant as [waking hours, nights], rounded to dodge float noise in the expectations.
+// Each variant as [waking hours, nights], rounded to a thousandth of an hour.
 const shape = (variants: readonly Opt[]) =>
   variants.map(v => [Math.round((v.actualTime / H) * 1000) / 1000, v.nights ?? 0]);
 
@@ -26,9 +25,9 @@ describe('sleepVariants', () => {
     expect(menu.every(o => !('nights' in o))).toBe(true);
   });
 
-  it('splits the report table at a 16h/8h day', () => {
+  it('splits real missions on a day of 16 waking hours', () => {
     const S = 8 * H;
-    // Chicken One, Short: daytime, or launched at bedtime for no waking time and one night.
+    // Chicken One, Short: in the day, or launched at bedtime.
     expect(shape(sleepVariants([opt(0.33)], S))).toEqual([
       [0.33, 0],
       [0, 1],
@@ -52,15 +51,14 @@ describe('sleepVariants', () => {
     ]);
   });
 
-  it('applies the launch-period floor before splitting, to overnight variants too', () => {
-    // Low effort: a 0.5h ship charged a 24h period. Neither variant may come out cheaper than a 24h ship's.
+  it('splits by the launch period, not the flight time, when the period is longer', () => {
+    // Low effort: a 0.5h flight with a 24h launch period costs what a 24h ship does.
     const floored = sleepVariants([opt(24, 0.5)], 8 * H);
     expect(shape(floored)).toEqual(shape(sleepVariants([opt(24)], 8 * H)));
     expect(shape(floored)).toEqual([
       [16, 1],
       [16, 2],
     ]);
-    // `rawTime` is kept as it was.
     expect(floored.every(v => v.rawTime === 0.5 * H)).toBe(true);
   });
 
@@ -74,9 +72,9 @@ describe('sleepVariants', () => {
     expect(v.map(o => o.id)).toEqual(['x', 'x~night1']);
   });
 
-  it('bounds every variant by the rule it relaxes', () => {
-    // Waking seconds >= d - m*S (the ship has to finish) and >= (m-1)*W (whole waking windows inside it),
-    // with equality in one of the two, and a daytime variant only when it fits one waking window.
+  it('follows the formula at every flight time and sleep length', () => {
+    // A flight over m nights spans the m-1 waking windows between them, and at least d - m*S waking seconds. A daytime
+    // variant fits in one waking window.
     for (const sleepHours of [4, 6, 8, 10, 12]) {
       const S = sleepHours * H;
       const W = DAY_SECONDS - S;
@@ -91,7 +89,7 @@ describe('sleepVariants', () => {
             continue;
           }
           expect(v.actualTime).toBe(Math.max(d - m * S, (m - 1) * W));
-          // Spans m nights: (m-1)*D <= d <= m*D + W.
+          // The flight times that can span m nights.
           expect(d).toBeGreaterThanOrEqual((m - 1) * DAY_SECONDS);
           expect(d).toBeLessThanOrEqual(m * DAY_SECONDS + W);
         }
@@ -120,7 +118,7 @@ describe('sleepCapacity', () => {
 
 describe('a wake offset', () => {
   const S = 8 * H;
-  it('takes what the first day has left, and puts the nights where the regular day has them', () => {
+  it('counts what is left of the first day, and nights at the usual hours', () => {
     // Four hours awake, three days: 12 + 16 + 16 waking hours, then the 4 of the fourth morning.
     expect(sleepCapacity(3 * DAY_SECONDS, S, 4 * H)).toEqual({ wakingSecondsPerSlot: 48 * H, nightsPerSlot: 3 });
     // At bedtime: the first night at once, then three whole waking windows.
@@ -131,13 +129,13 @@ describe('a wake offset', () => {
     expect(sleepCapacity(12 * H, S, 16 * H)).toEqual({ wakingSecondsPerSlot: 4 * H, nightsPerSlot: 1 });
   });
 
-  it('is the plan starting at wake-up at 0', () => {
+  it('changes nothing at 0', () => {
     for (const horizon of [0, H, 15 * H, DAY_SECONDS, 2.5 * DAY_SECONDS, 30 * DAY_SECONDS]) {
       expect(sleepCapacity(horizon, S, 0)).toEqual(sleepCapacity(horizon, S));
     }
   });
 
-  it('is none without sleep, and any time of day with it, the night included', () => {
+  it('is 0 without sleep, and with it any time of day, the night included', () => {
     expect(wakeOffsetOf(5 * H, 0)).toBe(0);
     expect(wakeOffsetOf(0, S)).toBe(0);
     expect(wakeOffsetOf(5 * H, S)).toBe(5 * H);
@@ -149,14 +147,14 @@ describe('a wake offset', () => {
 
 describe('a plan that starts in the night', () => {
   const S = 8 * H;
-  it('budgets from the first wake-up, the night it starts in left out', () => {
-    // Twenty hours awake, three days: four hours of night, then 16 + 16 + 16 waking hours and two whole nights.
+  it('budgets from the first wake-up, without the night it starts in', () => {
+    // Twenty hours awake, three days: four hours of night, then 16 + 16 + 16 waking hours and two nights.
     expect(sleepCapacity(3 * DAY_SECONDS, S, 20 * H)).toEqual({ wakingSecondsPerSlot: 48 * H, nightsPerSlot: 2 });
     // A horizon that ends before the wake-up has nothing in it but T+0.
     expect(sleepCapacity(3 * H, S, 20 * H)).toEqual({ wakingSecondsPerSlot: 0, nightsPerSlot: 0 });
   });
 
-  it('offers each launch at T+0, holding its slot to its landing and charging what comes after the wake-up', () => {
+  it('offers each launch at T+0, charged for what follows the wake-up', () => {
     const variants = startVariants([opt(1), opt(10), opt(24), opt(100)], S, 20 * H, 3 * DAY_SECONDS);
     expect(variants.map(v => [v.id, v.actualTime / H, v.nights, v.atStartSeconds! / H])).toEqual([
       ['x~start', 0, 0, 1],

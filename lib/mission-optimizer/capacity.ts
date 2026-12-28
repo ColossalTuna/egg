@@ -1,26 +1,23 @@
-// The app's 2x mission capacity event: for a window starting now, every mission that launches inside it brings
-// home twice its drops, whenever it lands. `optimizeFull` uses this to turn the player's "time left" and a menu
-// into the problem `solver/SPEC.md` section 11 describes, as it uses `sleep.ts` for the sleep window.
+// The 2x mission capacity event: every mission launched inside a window that starts now brings home twice its drops,
+// whenever it lands. See `solver/SPEC.md` section 11.
 //
-// Deliberately not shared with the arena, which keeps its own copy of the same rule (`tests/arena/capacity.ts`)
-// so that the planner's menu is judged by something other than itself; `tests/unit/capacity.spec.ts` holds the
-// two to the same answers. Kept free of the loot dataset so the worker bundle can import it.
+// Do not share this with the arena, which checks plans against its own copy (`tests/arena/capacity.ts`);
+// `tests/unit/capacity.spec.ts` compares the two. The worker bundle imports this file, so it must not import the loot
+// dataset.
 
 import type { CapacityVariant } from './types';
 
-// The longest window the app will plan around: the game's events run 48 hours, and a window always starts now,
-// so no more than that can be left.
+// The game's events run 48 hours, so no more than that can be left.
 export const MAX_DOUBLE_CAPACITY_SECONDS = 48 * 3600;
 
-// A window as the solver may be handed it: 0 for anything that is not a usable window (absent, non-finite,
-// non-positive), and never more than `MAX_DOUBLE_CAPACITY_SECONDS`.
+// A window the solver can use: 0 when `value` is absent, non-finite or not positive, and capped at
+// `MAX_DOUBLE_CAPACITY_SECONDS`.
 export function eventWindowSecondsOf(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
   return Math.min(value, MAX_DOUBLE_CAPACITY_SECONDS);
 }
 
-// The fields a variant is built from; generic so display-only fields ride along untouched, and so the sleep
-// variants' `nights` and waking `actualTime` pass through unchanged when the two are composed.
+// The fields a variant is built from. `capacityVariants` copies every other field through.
 export interface CapacityVariantSource {
   id: string;
   actualTime: number;
@@ -30,14 +27,10 @@ export interface CapacityVariantSource {
   legendaryYieldVector: Map<string, number>;
 }
 
-// Every way each option can sit against a window of `window` seconds starting now:
-// - `normal`, at 1x, always;
-// - `event`, at 2x, when `actualTime <= window`, so it can go up with something doubled still to follow it;
-// - `overhang`, at 2x, always: the last doubled launch of a slot, which may be longer than the window.
-// The event multiplies capacity only, so fuel, duration and cost are the option's own; `2 * floor(x)` against
-// `floor(2 * x)` is not modelled, these being expected drops per launch. Doubled ids get a `::event` or
-// `::overhang` suffix; the normal variant keeps the option's own id. With no window this returns `options`
-// itself, untouched: no variant field, today's menu exactly.
+// Each option once per way it can fly with `window` seconds of the event left (`CapacityVariant` says what each means):
+// `normal` and `overhang` always, `event` only when `actualTime <= window`. The doubled variants carry twice the drops
+// and the option's own fuel, duration and cost, under an id suffixed `::event` or `::overhang`. The drops are doubled
+// exactly, although the game floors a ship's capacity to a whole number. With no window, returns `options` itself.
 export function capacityVariants<T extends CapacityVariantSource>(options: readonly T[], window: number): readonly T[] {
   if (!(window > 0)) return options;
   const twice = (vector: Map<string, number>) => new Map([...vector].map(([k, q]) => [k, 2 * q]));

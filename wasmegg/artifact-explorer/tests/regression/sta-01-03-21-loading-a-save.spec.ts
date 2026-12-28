@@ -1,5 +1,6 @@
-// What the page solves with while a save is on its way, when it cannot be had, and when another one is asked for:
-// STA-01, STA-03 and STA-21. The solve itself is a stand-in that records what it was asked.
+// STA-01, STA-03 and STA-21: loading a save. A failed request went unreported, one player's data stayed under another
+// player's id, the page solved before the save had arrived, and a late response replaced a newer one. The solve is a
+// stand-in that records what it was asked.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Component } from 'vue';
 import { ei } from 'lib';
@@ -47,7 +48,7 @@ beforeEach(async () => {
 });
 afterEach(unmountAll);
 
-// The least the store takes for a save.
+// The smallest save the store accepts.
 const save = (eiUserId: string, tankLevel = 0): { backup: ei.IBackup } => ({
   backup: {
     eiUserId,
@@ -57,7 +58,7 @@ const save = (eiUserId: string, tankLevel = 0): { backup: ei.IBackup } => ({
   } as unknown as ei.IBackup,
 });
 
-// A response the spec hands over when it wants to.
+// A response that arrives when the spec resolves it.
 function deferred() {
   let resolve!: (value: unknown) => void;
   const promise = new Promise<unknown>(r => (resolve = r));
@@ -82,7 +83,7 @@ describe('loading a save', () => {
     }
   });
 
-  it("does not keep one player's data under the id of another whose save is missing or incomplete", async () => {
+  it("drops one player's data when the save of the next one is missing or incomplete", async () => {
     for (const response of [{}, { backup: { eiUserId: 'EI2222222222222222', game: { epicResearch: [] } } }]) {
       store.setPlayerData(save('EI1111111111111111').backup);
       expect(store.playerInventory.value).not.toBeNull();
@@ -97,7 +98,7 @@ describe('loading a save', () => {
     }
   });
 
-  it('solves nothing until the save is in, then once, with it', async () => {
+  it('solves once, after the save has arrived', async () => {
     window.location.search = '?playerId=EI1111111111111111';
     const response = deferred();
     net.fetch = () => response.promise;
@@ -113,7 +114,7 @@ describe('loading a save', () => {
     expect(store.effectiveTankLevel.value).toBe(3);
   });
 
-  it('applies the last player asked for, whichever response comes back last', async () => {
+  it('applies the player asked for last, whichever response arrives last', async () => {
     const first = deferred();
     const second = deferred();
     const { state } = mountPage(page, [TARGET]);
@@ -130,15 +131,15 @@ describe('loading a save', () => {
 });
 
 describe('the gem budget the page sends', () => {
-  it('is a total for the plan, and absent while unlimited', async () => {
+  it('is the total for the plan, and absent when unlimited', async () => {
     const { state } = mountPage(page, [TARGET]);
     await settle(state);
     expect(asked[0].gemBudget).toBeUndefined();
-    store.setGemCostMode('custom');
-    store.setGemCostInput('10S');
+    store.missionFilters.value.gemBudgetEnabled = true;
+    store.gemBudget.input = '10S';
     await settle(state);
     expect(asked).toHaveLength(2);
-    expect(asked[1].gemBudget).toBe(store.effectiveGemBudget.value);
+    expect(asked[1].gemBudget).toBe(store.gemBudget.effective);
     expect(asked[1].gemBudget! / 10e24).toBeCloseTo(1, 12);
     expect(asked[1]).not.toHaveProperty('maximumCost');
   });

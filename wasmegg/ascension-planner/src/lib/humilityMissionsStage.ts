@@ -15,6 +15,7 @@ import { applyAction, getActionDuration } from '@/engine/apply';
 import { createBaseEngineState } from 'lib/planners/engine/adapter';
 import { computeSnapshot } from 'lib/planners/engine/compute';
 import type { EngineState, SimulationContext } from '@/engine/types';
+import { formatNumber } from '@/lib/format';
 import { TANK_CAPACITIES } from '@/stores/fuelTank';
 import { fuelForLaunches, launchCost } from 'lib/planners/rockets/launches';
 import {
@@ -23,38 +24,41 @@ import {
   humilityVisitRuns,
   HumilityMissionsError,
   launchSchedule,
-  resolveLaunches,
   type HumilityMissionsVisit,
-  type ResolvedLaunch,
 } from './humilityMissions';
 
-// The `humility-plan:` prefix predates the humility missions rename and is kept so existing planner
-// saves keep their staged markers.
+/**
+ * Marks the actions staged for a visit, so that restaging replaces them. Player saves store the tag: keep its format.
+ */
 export function humilitySourceTag(visitId: string): string {
   return `humility-plan:${visitId}`;
 }
 
+function totalFuel(amounts: Record<VirtueEgg, number>): number {
+  return Object.values(amounts).reduce((sum, amount) => sum + amount, 0);
+}
+
+/** How far rounding may take a fuel total past the tank's capacity, relative to that capacity. */
+const TANK_ROUNDING = 1e-12;
+
 function validateTank(amounts: Record<VirtueEgg, number>, level: number): void {
   const capacity = TANK_CAPACITIES[level];
-  const total = Object.values(amounts).reduce((sum, amount) => sum + amount, 0);
-  if (capacity === undefined || !Number.isFinite(total) || total > capacity + capacity * 1e-12) {
+  const total = totalFuel(amounts);
+  if (capacity === undefined || !Number.isFinite(total) || total > capacity + capacity * TANK_ROUNDING) {
     throw new HumilityMissionsError(
-      `These missions would overflow the fuel tank (${total} eggs; capacity ${capacity ?? 0}).`
+      `These missions would overflow the fuel tank: ${formatNumber(total)} eggs in a ${formatNumber(capacity ?? 0, 0)} tank.`
     );
   }
 }
 
-/** Tags of the visits after `visitId` in the plan: what they have staged is theirs. */
+/** Tags of the visits after `visitId` in the plan. */
 export function laterVisitTags(actions: readonly Action[], visitId: string): Set<string> {
   const ids = humilityVisitRuns(actions).map(run => run.visitId);
   const at = ids.indexOf(visitId);
   return new Set(at < 0 ? [] : ids.slice(at + 1).map(humilitySourceTag));
 }
 
-/**
- * Fuel stored in `actions` for the visits in `tags`. It is in the tank, but held for a launch after the current visit's,
- * which must not count on it.
- */
+/** Fuel that `actions` store under `tags`. It is in the tank, but reserved for those visits' launches. */
 export function fuelStoredFor(tags: ReadonlySet<string>, actions: readonly Action[]): Record<VirtueEgg, number> {
   const held = createEmptyFuelAmounts();
   for (const action of actions) {
@@ -65,7 +69,7 @@ export function fuelStoredFor(tags: ReadonlySet<string>, actions: readonly Actio
   return held;
 }
 
-/** What the tank holds just before `actions[index]`, less what is stored there for later visits. */
+/** What the tank holds just before `actions[index]`, less the fuel stored for later visits. */
 function tankBefore(
   actions: readonly Action[],
   index: number,
@@ -77,8 +81,10 @@ function tankBefore(
   return tank;
 }
 
-// Account for fuel spent between an earlier egg visit and the new launch, including
-// consumption that the original simulation clamped to an empty tank.
+/**
+ * How much `egg` to store at `insertIndex` for the tank to hold `required` at `launchIndex`. The amounts between the
+ * two come from the actions' payloads: where the tank was short, the snapshots hide part of what an action uses.
+ */
 function fuelToStore(
   actions: Action[],
   egg: VirtueEgg,
@@ -99,13 +105,21 @@ function fuelToStore(
   return Math.max(0, needed - tankBefore(actions, insertIndex, laterTags)[egg]);
 }
 
-/** Fuel storage is limited by the minimum free tank space until launch,
- * after accounting for earlier stores. */
+/** Eggs the tank is short of. Humility is left out: the farm produces it right up to the launch. */
+function eggsToStore(required: Record<VirtueEgg, number>, tank: Record<VirtueEgg, number>): VirtueEgg[] {
+  return fuelShortfalls(required, tank)
+    .map(({ egg }) => egg)
+    .filter(egg => egg !== 'humility');
+}
+
+/**
+ * Hands out the tank's free space. A claim gets as much of `wanted` as fits after every action from `from` up to but
+ * not including `until`, given the claims before it.
+ */
 function tankSpace(actions: readonly Action[]) {
-  const free = actions.map(({ endState }) => {
-    const stored = Object.values(endState.fuelTankAmounts).reduce((sum, amount) => sum + amount, 0);
-    return (TANK_CAPACITIES[endState.tankLevel] ?? 0) - stored;
-  });
+  const free = actions.map(
+    ({ endState }) => (TANK_CAPACITIES[endState.tankLevel] ?? 0) - totalFuel(endState.fuelTankAmounts)
+  );
   return function claim(from: number, until: number, wanted: number): number {
     let amount = wanted;
     for (let i = from; i < until; i++) amount = Math.min(amount, free[i]);
@@ -116,16 +130,15 @@ function tankSpace(actions: readonly Action[]) {
 }
 
 function launchPayload(
-  launches: ResolvedLaunch[],
-  visit: HumilityMissionsVisit,
+  { launches, makespanSeconds }: HumilityMissionsVisit,
   context: SimulationContext
 ): { payload: LaunchMissionsPayload; cost: number } {
   const schedule = launchSchedule(launches, context.epicResearchLevels['afx_mission_time'] ?? 0);
   return {
     payload: {
       missions: launches.map(launch => ({ ...launch })),
-      // The optimizer has laid these launches out within its makespan, which the greedy schedule can miss.
-      totalTimeSeconds: Math.min(schedule.totalSeconds, visit.makespanSeconds),
+      // The optimizer's layout of the same launches can be shorter than the greedy schedule.
+      totalTimeSeconds: Math.min(schedule.totalSeconds, makespanSeconds),
       totalMissions: schedule.totalMissions,
       fuelConsumed: fuelForLaunches(launches),
       savesInFlight: true,
@@ -134,21 +147,21 @@ function launchPayload(
   };
 }
 
-// The launch is priced at the earnings rate of whichever set is on when it goes. The elr set lays
-// eggs faster but can earn thousands of times less offline, so a launch the optimizer budgeted
-// against the earnings set can spend weeks saving under elr; swapping just for the launch is only
-// offered when both sets are known and the plan is on elr at that point.
+/**
+ * Whether the plan could save for the launch on the earnings set instead. Gems come in at the equipped set's rate, and
+ * the elr set can earn thousands of times less offline, so a launch the earnings set can afford may take weeks on it.
+ */
 function canSwapToEarningsSet(previous: CalculationsSnapshot): boolean {
   return previous.activeArtifactSet === 'elr' && previous.artifactSets.earnings !== null;
 }
 
 export interface LaunchDurations {
   seconds: number;
-  /** Absent when no swap can be offered. */
+  /** Absent when the plan cannot swap to the earnings set there. */
   withEarningsSet?: number;
 }
 
-/** How long the visit's launch would take from where it will be inserted, on each set. */
+/** How long the visit's launch would take where staging inserts it, on each set. Null if the plan has no such visit. */
 export function previewLaunchDurations(
   actions: readonly Action[],
   visit: HumilityMissionsVisit,
@@ -159,7 +172,7 @@ export function previewLaunchDurations(
   const launchIndex = humilityVisitInsertIndex(untagged, visit.visitId);
   if (launchIndex === null || launchIndex === 0) return null;
   const previous = untagged[launchIndex - 1].endState;
-  const { payload, cost } = launchPayload(resolveLaunches(visit), visit, context);
+  const { payload, cost } = launchPayload(visit, context);
   const launch = createSimAction('launch_missions', payload, cost);
   const durations: LaunchDurations = { seconds: getActionDuration(launch, previous, context) };
   if (canSwapToEarningsSet(previous)) {
@@ -177,11 +190,40 @@ export function previewLaunchDurations(
 }
 
 export interface StageOptions {
-  /** Equip the earnings set for the launch and put the elr set back after it. */
+  /** Equip the earnings set for the launch and the elr set after it, where the plan can swap. */
   equipEarningsSet?: boolean;
 }
 
-/** Build and validate a replacement without mutating the live plan. */
+/**
+ * Opening actions for a plan that starts on Humility but has to store `egg` first. The shift to Humility takes over the
+ * visit's id, so exports and restaging still find the visit.
+ */
+function openOnFuelEgg(start: Action<'start_ascension'>, egg: VirtueEgg, visitId: string): Action[] {
+  const initialFarmState = start.payload.initialFarmState;
+  const fuelStart: Action<'start_ascension'> = {
+    ...start,
+    id: generateActionId(),
+    payload: {
+      ...start.payload,
+      initialEgg: egg,
+      ...(initialFarmState && {
+        initialFarmState: { ...initialFarmState, eggType: ei.Egg[egg.toUpperCase() as keyof typeof ei.Egg] },
+      }),
+    },
+  };
+  const arrival = {
+    ...createSimAction('shift', { fromEgg: egg, toEgg: 'humility', newShiftCount: 0 }),
+    id: visitId,
+    timestamp: Date.now(),
+  };
+  return [fuelStart, arrival];
+}
+
+/**
+ * The plan with the visit's launches, fuel and waiting time staged, replacing what was staged for it before. `original`
+ * is not changed. `initialEgg` is set when the plan now opens on another egg. Throws `HumilityMissionsError` if the
+ * visit cannot be staged.
+ */
 export function stageHumilityVisit(
   original: Action[],
   visit: HumilityMissionsVisit,
@@ -196,137 +238,104 @@ export function stageHumilityVisit(
     base
   );
   let launchIndex = humilityVisitInsertIndex(actions, visit.visitId);
-  if (launchIndex === null)
-    throw new HumilityMissionsError(`This plan no longer has the visit ${visit.label} was solved for.`);
+  if (launchIndex === null) throw new HumilityMissionsError(`${visit.label} is no longer in this plan.`);
   let arrivalIndex = actions.findIndex(action => action.id === visit.visitId);
   const laterTags = laterVisitTags(actions, visit.visitId);
-  const launches = resolveLaunches(visit);
-  const required = fuelForLaunches(launches);
-  // Check capacity before expanding launches. Humility is produced on the farm
-  // and needs no tank space, matching stores/rockets.ts isOverBudget.
+  const required = fuelForLaunches(visit.launches);
+  // Checked before the schedule expands the launches one by one. Humility needs no tank space because the farm produces
+  // it, and `isOverBudget` in lib/planners/stores/rockets.ts skips it too.
   validateTank({ ...required, humility: 0 }, actions[launchIndex - 1].endState.tankLevel);
 
   let initialEgg: VirtueEgg | undefined;
   if (arrivalIndex === 0 && actions[0].type === 'start_ascension') {
-    initialEgg = fuelShortfalls(required, tankBefore(actions, launchIndex, laterTags)).find(
-      fuel => fuel.egg !== 'humility'
-    )?.egg;
+    initialEgg = eggsToStore(required, tankBefore(actions, launchIndex, laterTags))[0];
     if (initialEgg) {
-      const start = actions[0];
-      const initialFarmState = start.payload.initialFarmState;
-      const fuelStart: Action<'start_ascension'> = {
-        ...start,
-        id: generateActionId(),
-        payload: {
-          ...start.payload,
-          initialEgg,
-          ...(initialFarmState && {
-            initialFarmState: { ...initialFarmState, eggType: ei.Egg[initialEgg.toUpperCase() as keyof typeof ei.Egg] },
-          }),
-        },
-      };
-      // Keep the visit id on its new incoming shift so exports and restaging still find it.
-      const arrival = {
-        ...createSimAction('shift', { fromEgg: initialEgg, toEgg: 'humility', newShiftCount: 0 }),
-        id: visit.visitId,
-        timestamp: Date.now(),
-      };
       base = { ...base, currentEgg: initialEgg };
-      actions = simulate([fuelStart, arrival, ...actions.slice(1)], context, base);
+      actions = simulate([...openOnFuelEgg(actions[0], initialEgg, visit.visitId), ...actions.slice(1)], context, base);
       arrivalIndex = 1;
       launchIndex = humilityVisitInsertIndex(actions, visit.visitId)!;
     }
   }
 
-  const insertions = new Map<number, Action[]>();
   const timestamp = Date.now();
-  function action<T extends ActionType>(type: T, payload: ActionPayloadMap[T], cost = 0): Action<T> {
+  function stagedAction<T extends ActionType>(type: T, payload: ActionPayloadMap[T], cost = 0): Action<T> {
     return { ...createSimAction(type, payload, cost), id: generateActionId(), timestamp, sourceTag: tag };
   }
-  function insert(index: number, additions: Action[]): void {
-    insertions.set(index, [...(insertions.get(index) ?? []), ...additions]);
-  }
-  /** Weaves the pending insertions, indexed against `source`, into it, and takes them. */
-  function weave(source: Action[]): Action[] {
-    const candidate: Action[] = [];
-    for (let i = 0; i <= source.length; i++) {
-      candidate.push(...(insertions.get(i) ?? []));
-      if (i < source.length) candidate.push(source[i]);
-    }
-    insertions.clear();
-    return candidate;
-  }
 
-  // Only the four eggs that have to be tanked. A store is how fuel for an egg the farm is not
-  // producing at launch time gets into the tank, so each one is placed in that egg's own visit;
-  // Humility needs none, because the farm is producing Humility right up to the launch.
+  // Store each missing egg in the last earlier visit to it. A Humility launch in between keeps its own fuel in the tank
+  // until it goes, so store only what fits all the way to this visit. The rest goes into a new visit below.
   const claim = tankSpace(actions);
-  for (const { egg } of fuelShortfalls(required, tankBefore(actions, launchIndex, laterTags))) {
-    if (egg === 'humility') continue;
+  const storeAfter = new Map<number, Action>();
+  for (const egg of eggsToStore(required, tankBefore(actions, launchIndex, laterTags))) {
     let eggIndex = arrivalIndex - 1;
     while (eggIndex >= 0 && actions[eggIndex].endState.currentEgg !== egg) eggIndex--;
     if (eggIndex < 0) continue;
-    // That search reaches back across earlier Humility launches, which hold their own fuel in the
-    // tank until they go, so this visit takes only what fits the whole way from there. Storing the
-    // full amount is what would overflow the earlier launch; the rest is picked up below.
-    const insertIndex = eggIndex + 1;
-    const wanted = fuelToStore(actions, egg, required[egg], insertIndex, launchIndex, laterTags);
-    const amount = claim(insertIndex - 1, arrivalIndex, wanted);
-    if (amount > 0) insert(insertIndex, [action('store_fuel', { egg, amount, timeSeconds: 0 })]);
+    const wanted = fuelToStore(actions, egg, required[egg], eggIndex + 1, launchIndex, laterTags);
+    const amount = claim(eggIndex, arrivalIndex, wanted);
+    if (amount > 0) storeAfter.set(eggIndex, stagedAction('store_fuel', { egg, amount, timeSeconds: 0 }));
   }
-  const filled = insertions.size > 0 ? simulate(weave(actions), context, base) : actions;
+  const withStores = actions.flatMap((step, index) => {
+    const store = storeAfter.get(index);
+    return store ? [step, store] : [step];
+  });
+  const filled = storeAfter.size > 0 ? simulate(withStores, context, base) : actions;
   arrivalIndex = filled.findIndex(step => step.id === visit.visitId);
   launchIndex = humilityVisitInsertIndex(filled, visit.visitId)!;
   const previous = filled[launchIndex - 1].endState;
 
-  // Store remaining fuel in new egg visits: shift, refill habs, then store.
-  // Simulation recalculates these seed payloads against the post-shift state.
-  const newPhases: Action[] = [];
-  for (const { egg } of fuelShortfalls(required, tankBefore(filled, launchIndex, laterTags))) {
-    if (egg === 'humility') continue;
-    newPhases.push(
-      action('shift', { fromEgg: previous.currentEgg, toEgg: egg, newShiftCount: 0 }),
-      action('wait_for_full_habs', {
+  // Store the remaining fuel in new egg visits just before the arrival: shift, refill the habs, then store. The
+  // simulation recalculates these payloads from the state after the shift.
+  const newVisits: Action[] = [];
+  for (const egg of eggsToStore(required, tankBefore(filled, launchIndex, laterTags))) {
+    newVisits.push(
+      stagedAction('shift', { fromEgg: previous.currentEgg, toEgg: egg, newShiftCount: 0 }),
+      stagedAction('wait_for_full_habs', {
         habCapacity: previous.habCapacity,
         ihr: previous.offlineIHR,
         currentPopulation: 1,
         totalTimeSeconds: 0,
       }),
-      action('store_fuel', {
+      stagedAction('store_fuel', {
         egg,
         amount: fuelToStore(filled, egg, required[egg], arrivalIndex, launchIndex, laterTags),
         timeSeconds: 0,
       })
     );
   }
-  insert(arrivalIndex, newPhases);
 
-  const { payload, cost } = launchPayload(launches, visit, context);
-  const launch = action('launch_missions', payload, cost);
+  const { payload, cost } = launchPayload(visit, context);
+  const launch = stagedAction('launch_missions', payload, cost);
   const swap = options.equipEarningsSet && canSwapToEarningsSet(previous);
-  insert(
-    launchIndex,
-    swap
-      ? [
-          action('equip_artifact_set', { setName: 'earnings' }),
-          launch,
-          action('equip_artifact_set', { setName: 'elr' }),
-        ]
-      : [launch]
-  );
+  const launchActions = swap
+    ? [
+        stagedAction('equip_artifact_set', { setName: 'earnings' }),
+        launch,
+        stagedAction('equip_artifact_set', { setName: 'elr' }),
+      ]
+    : [launch];
 
-  const result = simulate(weave(filled), context, base);
+  const result = simulate(
+    [
+      ...filled.slice(0, arrivalIndex),
+      ...newVisits,
+      ...filled.slice(arrivalIndex, launchIndex),
+      ...launchActions,
+      ...filled.slice(launchIndex),
+    ],
+    context,
+    base
+  );
   for (const step of result) validateTank(step.endState.fuelTankAmounts, step.endState.tankLevel);
+
+  // Wait out what is left of the makespan after the launch, whose own time includes any saving that outlasts the
+  // flights. Less than a second is rounding.
   const launchedIndex = result.findIndex(step => step.id === launch.id);
-  const launched = result[launchedIndex];
-  // The makespan runs from the launch, whose own time already covers any saving that outlasts the flights. Less than
-  // a second of it is rounding, not a wait.
-  const remaining = visit.makespanSeconds - launched.totalTimeSeconds;
+  const remaining = visit.makespanSeconds - result[launchedIndex].totalTimeSeconds;
   if (remaining < 1) return { actions: result, initialEgg };
-  // The rest of the window is waited out on the set the plan had on, after any swap is undone.
+  // After a swap, the wait goes behind the action that puts the elr set back.
   const tailIndex = launchedIndex + (swap ? 2 : 1);
   const tail = simulate(
-    [action('wait_for_time', { totalTimeSeconds: remaining }), ...result.slice(tailIndex)],
+    [stagedAction('wait_for_time', { totalTimeSeconds: remaining }), ...result.slice(tailIndex)],
     context,
     result[tailIndex - 1].endState,
     tailIndex

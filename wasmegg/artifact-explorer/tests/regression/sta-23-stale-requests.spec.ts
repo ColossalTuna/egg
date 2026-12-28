@@ -1,12 +1,12 @@
-// STA-23: stale-request handling in the worker. Runs the real worker module against a fake `self`
-// with a synchronous (blocking) stand-in for the solve, like the real one, and counts how many solves run.
+// STA-23: requests that arrived during a solve were each solved in turn, although only the newest one mattered. This
+// runs the real worker module with a stand-in solve that blocks the thread, as the real one does.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const solveLog: number[] = [];
 vi.mock('lib/mission-optimizer/optimizer-core', () => ({
   optimizeFull: vi.fn(async (args: { tag: number }) => {
     solveLog.push(args.tag);
-    const end = Date.now() + 100; // synchronous busy solve
+    const end = Date.now() + 100;
     while (Date.now() < end);
     return {} as never;
   }),
@@ -34,29 +34,27 @@ beforeEach(async () => {
 const req = (id: number) => ({ data: { id, args: { options: [], tag: id } } });
 
 describe('STA-23 stale requests in the worker', () => {
-  it('runs at most the in-flight solve plus the newest one when a burst arrives mid-solve', async () => {
-    // Request 1 starts its solve; 2, 3, 4 are delivered as separate message tasks while it is running
-    // (modelled by firing them in the next tasks, after the synchronous solve returns).
+  it('runs the solve in progress and then only the newest request', async () => {
+    // The solve blocks the thread, so messages sent during it are delivered right after it, which is when 2, 3 and 4
+    // are fired here.
     const p1 = handler(req(1));
-    await new Promise(r => setTimeout(r, 0)); // 1 passes the yield and begins solving (blocking ~100ms)
+    await new Promise(r => setTimeout(r, 0));
     const rest = [2, 3, 4].map(id => handler(req(id)));
     await Promise.all([p1, ...rest]);
-    // Intended: only one solve is stale-but-started (1), and the newest (4) runs. Never 2 or 3.
     expect(solveLog).toEqual([1, 4]);
-    // every id is still answered, so the client's promises settle
+    // Every request is answered, or the client's promises would stay pending.
     expect(posted.map(m => m.id).sort()).toEqual([1, 2, 3, 4]);
   });
 
-  it('a solve that has already started is never cut short', async () => {
+  it('finishes a solve that has started', async () => {
     const p1 = handler(req(1));
     await new Promise(r => setTimeout(r, 0));
     const p2 = handler(req(2));
     await Promise.all([p1, p2]);
-    // Stale request 1 ran to completion and was answered with real solutions, not an empty stale marker.
     expect(solveLog).toEqual([1, 2]);
   });
 
-  it('after a worker crash a new worker (newestId=0) answers fresh ids normally', async () => {
+  it('answers a first request with any id, as a worker does after a crash', async () => {
     const p = handler(req(7));
     await p;
     expect(solveLog).toEqual([7]);

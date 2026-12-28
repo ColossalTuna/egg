@@ -1,6 +1,6 @@
-// Preserve sourceTag through save/load paths so restaging replaces what was staged before.
+// Restaging finds the actions it replaces by their sourceTag, so the tag has to survive simulation, saving and loading.
 
-// The actions store reads localStorage as it is constructed, and the test environment is node.
+// The actions store reads localStorage as soon as it is created, and node has none.
 const noopStorage = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined };
 (globalThis as { localStorage?: Storage }).localStorage ??= noopStorage as unknown as Storage;
 
@@ -9,9 +9,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { createBaseEngineState, getSimulationContext } from 'lib/planners/engine/adapter';
 import { simulate } from 'lib/planners/engine/simulate';
-import { resetAllStores } from '@/lib/modes';
 import { exportPlanData, importPlanLogic } from '@/stores/actions/io';
-import { useHumilityMissionsStore } from '@/stores/humilityMissions';
 import { createEmptySnapshot } from '@/types';
 import type { Action } from '@/types';
 
@@ -34,30 +32,15 @@ function taggedAction(): Action {
 describe('the tag staged actions carry', () => {
   beforeEach(() => setActivePinia(createPinia()));
 
-  it('survives simulation, which rebuilds every other field on the action', () => {
+  it('survives simulation', () => {
     const simulated = simulate([taggedAction()], getSimulationContext(), createBaseEngineState(createEmptySnapshot()));
     expect(simulated[0].sourceTag).toBe(TAG);
   });
 
-  it('survives the file round trip, and so the library round trip, which is the same JSON', () => {
+  it('survives export and import, which files and the library both use', () => {
     const exported = exportPlanData([taggedAction()], createEmptySnapshot());
     const imported = importPlanLogic(JSON.stringify(exported));
-    // By id, not by position: the import prepends a `start_ascension` when a plan does not open
-    // with one, so the tagged action is not where it was put.
+    // Found by id because the import puts a `start_ascension` in front of a plan that lacks one.
     expect(imported.actions.find((a: Action) => a.id === 'store_tagged')?.sourceTag).toBe(TAG);
-  });
-});
-
-describe('switching plans', () => {
-  beforeEach(() => setActivePinia(createPinia()));
-
-  it('drops the fuel drift reported for the plan before', async () => {
-    const store = useHumilityMissionsStore();
-    store.drift = [{ egg: 'curiosity', ours: 1, theirs: 2 }];
-
-    // Every mode flow (library load, start from scratch, plan future, continue, reconcile) starts here.
-    await resetAllStores();
-
-    expect(store.drift).toEqual([]);
   });
 });

@@ -1,72 +1,44 @@
+// SOL-11 and SOL-12: finite inputs whose magnitudes no row scale can bring into HiGHS's range made the solve throw. The
+// optimizer has to answer with a plan. See SPEC.md section 4.
 import { describe, it, expect } from 'vitest';
-import { optimizeFull } from 'lib/mission-optimizer/optimizer-core';
+import { optimizeFull, type OptimizeArgs } from 'lib/mission-optimizer/optimizer-core';
 import { makeNode, makeOpt, craftDag } from '../unit/spec-helpers';
 
-// Every case here is a legal, finite problem; the intended behaviour is "returns a plan (possibly empty)",
-// never "rejects".
+const answers = (
+  args: Pick<OptimizeArgs, 'options' | 'recipeDag' | 'desiredArtifactNodeIds'> & Partial<OptimizeArgs>
+) =>
+  expect(
+    optimizeFull({ fuelCapacity: 1000, timeCapacityPerSlot: 1000, ownedStock: new Map(), ...args })
+  ).resolves.toBeDefined();
 
-describe('SOL-11/12 Rows.end throws outside any guard', () => {
-  it('SOL-11a: fuel axis 1e21 with option fuel costs 1 and 1e21', async () => {
-    const dag = new Map([
-      ['A', makeNode('A', true)],
-      ['B', makeNode('B', true)],
-    ]);
-    const options = [makeOpt(1, 10, [], [['A', 0.1]]), makeOpt(1e21, 10, [], [['B', 0.1]])];
-    await expect(
-      optimizeFull({
-        options,
-        recipeDag: dag,
-        desiredArtifactNodeIds: ['A', 'B'],
-        fuelCapacity: 1e21,
-        timeCapacityPerSlot: 1000,
-        ownedStock: new Map(),
-      })
-    ).resolves.toBeDefined();
+const craftA = () => ({
+  options: [makeOpt(1, 10, [['B', 1]])],
+  recipeDag: craftDag(0.1),
+  desiredArtifactNodeIds: ['A'],
+});
+
+describe('SOL-11/12 rows no scale can write', () => {
+  it('SOL-11a: a fuel budget of 1e21 with option costs 1 and 1e21', async () => {
+    await answers({
+      options: [makeOpt(1, 10, [], [['A', 0.1]]), makeOpt(1e21, 10, [], [['B', 0.1]])],
+      recipeDag: new Map([
+        ['A', makeNode('A', true)],
+        ['B', makeNode('B', true)],
+      ]),
+      desiredArtifactNodeIds: ['A', 'B'],
+      fuelCapacity: 1e21,
+    });
   });
 
-  it('SOL-11b: craft unit price 1e15 with a finite craft budget', async () => {
-    const dag = craftDag(0.1);
-    const options = [makeOpt(1, 10, [['B', 1]])];
-    await expect(
-      optimizeFull({
-        options,
-        recipeDag: dag,
-        desiredArtifactNodeIds: ['A'],
-        fuelCapacity: 1000,
-        timeCapacityPerSlot: 1000,
-        ownedStock: new Map(),
-        craftBudget: { capacity: 1e20, unitPrices: new Map([['A', 1e15]]) },
-      })
-    ).resolves.toBeDefined();
+  it('SOL-11b: a craft price of 1e15', async () => {
+    await answers({ ...craftA(), craftBudget: { capacity: 1e20, unitPrices: new Map([['A', 1e15]]) } });
   });
 
-  it('SOL-12: owned stock 1e16 of the leaf ingredient (theta ~ 1e15)', async () => {
-    const dag = craftDag(0.1);
-    const options = [makeOpt(1, 10, [['B', 1]])];
-    await expect(
-      optimizeFull({
-        options,
-        recipeDag: dag,
-        desiredArtifactNodeIds: ['A'],
-        fuelCapacity: 1000,
-        timeCapacityPerSlot: 1000,
-        ownedStock: new Map([['B', 1e16]]),
-      })
-    ).resolves.toBeDefined();
+  it('SOL-12: owned stock of 1e16', async () => {
+    await answers({ ...craftA(), ownedStock: new Map([['B', 1e16]]) });
   });
 
-  it('control: ordinary owned stock does not throw', async () => {
-    const dag = craftDag(0.1);
-    const options = [makeOpt(1, 10, [['B', 1]])];
-    await expect(
-      optimizeFull({
-        options,
-        recipeDag: dag,
-        desiredArtifactNodeIds: ['A'],
-        fuelCapacity: 1000,
-        timeCapacityPerSlot: 1000,
-        ownedStock: new Map([['B', 5]]),
-      })
-    ).resolves.toBeDefined();
+  it('control: owned stock of 5', async () => {
+    await answers({ ...craftA(), ownedStock: new Map([['B', 5]]) });
   });
 });

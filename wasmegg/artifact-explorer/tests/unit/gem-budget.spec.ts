@@ -1,24 +1,25 @@
-// The total gem budget (`PlanProblem.gemBudget`, SPEC.md section 19): what every launch of the plan costs, summed,
-// and not what any one ship may. Priced off the real ships, whose costs span 28 orders of magnitude.
+// The gem budget (`PlanProblem.gemBudget`, `lib/mission-optimizer/solver/SPEC.md` section 19): a cap on what all the
+// plan's launches cost together. A real ship's price can be 28 orders of magnitude above another's.
 
 import { describe, expect, it } from 'vitest';
 import { perfectShipsConfig } from 'lib';
 import { buildRecipeDag } from '@/lib';
 import { enumerateLaunchOptions } from 'lib/mission-optimizer/problem-inputs';
 import { capacityVariants } from 'lib/mission-optimizer/capacity';
-import { STEERING_PRECISION, evaluateCounts, exceedsGemBudget } from 'lib/mission-optimizer/solver/evaluator';
+import { exceedsGemBudget } from 'lib/mission-optimizer/solver/evaluator';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 import { buildOaMilp, effectiveQs, gemCapIsSlack, gemCoefficients, scaleLps } from 'lib/mission-optimizer/solver/milp';
 import { buildModel } from 'lib/mission-optimizer/solver/model';
 import { DEFAULT_TUNING, solveWith } from 'lib/mission-optimizer/solver/solve';
 import { normalizeProblem, type PlanProblem } from 'lib/mission-optimizer/solver/types';
 import type { LaunchOption, OptimizerSolution } from 'lib/mission-optimizer/types';
-import { CUBE_RUN, craftDag, makeOpt, optimize } from './spec-helpers';
+import { CUBE_RUN, HOUR, craftProblem, makeOpt, optimize, steeringLogJoint } from './spec-helpers';
 
-const HOUR = 3600;
 const DAY = 24 * HOUR;
 
-// One Atreggies costs 4.19e38 gems and one Henerprise 3.1e35.
+const solve = await loadHighs();
+
+// The dearest ship, 4.19e38 gems a launch.
 const ATREGGIES = 419e36;
 
 const costOf = (solution: OptimizerSolution) =>
@@ -26,22 +27,12 @@ const costOf = (solution: OptimizerSolution) =>
 
 const priced = (opt: LaunchOption, cost: number): LaunchOption => ({ ...opt, cost });
 
-function problemOf(options: LaunchOption[], over: Partial<PlanProblem> = {}): PlanProblem {
-  return {
-    options,
-    dag: craftDag(0.1),
-    targets: ['A'],
-    fuelCapacity: 1e6,
-    timeCapacityPerSlot: 10 * HOUR,
-    slots: 3,
-    ownedStock: new Map(),
-    ...over,
-  };
-}
+const problemOf = (options: readonly LaunchOption[], over: Partial<PlanProblem> = {}) =>
+  craftProblem(options, { fuelCapacity: 1e6, timeCapacityPerSlot: 10 * HOUR, ...over });
 
-describe('the total gem budget on the real menu', () => {
+describe('the gem budget on the real menu', () => {
   const dag = buildRecipeDag(['puzzle-cube-4'], 30);
-  // Fuel enough for the dear ships, which the default run's tank is not.
+  // `CUBE_RUN`'s tank is too small for the dear ships.
   const run = (gemBudget?: number, over = {}) =>
     optimize(CUBE_RUN, perfectShipsConfig, dag, new Map(), {
       fuelCapacity: 1e16,
@@ -49,7 +40,7 @@ describe('the total gem budget on the real menu', () => {
       ...over,
     });
 
-  it('holds what the whole plan costs, and a larger budget never does worse', async () => {
+  it('caps the cost of the whole plan, and a larger budget never plans worse', async () => {
     const free = await run();
     expect(costOf(free)).toBeGreaterThan(2 * ATREGGIES);
     const budgets = [1e30, 1e36, 1.5 * ATREGGIES, 3 * ATREGGIES, 1e42];
@@ -62,14 +53,14 @@ describe('the total gem budget on the real menu', () => {
     });
     // A budget the plan never reaches changes nothing.
     expect(plans[4].jointProbability).toBeCloseTo(free.jointProbability, 9);
-    // One of them binds on the total: it buys an Atreggies, and not the several a per-ship price limit would allow.
+    // 1.5 Atreggies buys at most one, although each launch on its own is within the budget.
     const atreggies = (plan: OptimizerSolution) =>
       plan.choiceHistory.reduce((n, c) => n + (c.ship.virtueGemCost === ATREGGIES ? c.numShipsLaunched : 0), 0);
     expect(atreggies(plans[2])).toBeLessThanOrEqual(1);
     expect(atreggies(free)).toBeGreaterThan(1);
   }, 60_000);
 
-  it('holds it with a sleep window, a 2x window and the fueling pad, a doubled launch costing what one does', async () => {
+  it('caps it with a sleep window, a 2x window and the fueling pad as well', async () => {
     const plan = await run(3 * ATREGGIES, {
       sleepSeconds: 8 * HOUR,
       eventWindowSeconds: DAY,
@@ -79,7 +70,7 @@ describe('the total gem budget on the real menu', () => {
     expect(costOf(plan)).toBeLessThanOrEqual(3 * ATREGGIES * (1 + 1e-9));
   }, 60_000);
 
-  it('writes the gem row for every budget, the prices of ships far below it left out as free', () => {
+  it('writes the gem row for every budget, leaving out only prices too small to matter', () => {
     const options = enumerateLaunchOptions(perfectShipsConfig, dag);
     for (const gemBudget of [1e15, 1e25, 1e33, 2 * ATREGGIES, 20 * ATREGGIES]) {
       const model = buildModel(
@@ -103,15 +94,15 @@ describe('the total gem budget on the real menu', () => {
   });
 });
 
-describe('the total gem budget against every allocation there is', () => {
-  // Small enough to enumerate: three ships, ten hours a slot.
+describe('the gem budget against every possible allocation', () => {
   const menu = [
     priced(makeOpt(1, 2 * HOUR, [['B', 1]]), 1),
     priced(makeOpt(1, 3 * HOUR, [['B', 2.2]]), 4),
     priced(makeOpt(1, 5 * HOUR, [['B', 5]]), 11),
   ];
 
-  // Whether these launches fit three slots of ten hours, by trying every slot for each.
+  // Whether these launches fit three slots of ten hours, by trying every slot for each. A slot loaded the same as an
+  // earlier one is skipped.
   function packs(counts: readonly number[]): boolean {
     const hours = counts.flatMap((n, i) => new Array<number>(n).fill([2, 3, 5][i])).sort((a, b) => b - a);
     const load = [0, 0, 0];
@@ -127,8 +118,7 @@ describe('the total gem budget against every allocation there is', () => {
     return place(0);
   }
 
-  it.each([0, 1, 5, 12, 23, 40, 100])('budget %d', async gemBudget => {
-    const solve = await loadHighs();
+  it.each([0, 1, 5, 12, 23, 40, 100])('finds the best plan for a budget of %d', gemBudget => {
     const problem = problemOf(menu, { gemBudget });
     let best = 0;
     for (let a = 0; a <= 15; a++)
@@ -140,24 +130,23 @@ describe('the total gem budget against every allocation there is', () => {
     expect(allocation[0] + 2.2 * allocation[1] + 5 * allocation[2]).toBeCloseTo(best, 9);
   });
 
-  it('counts a doubled launch once', async () => {
-    const solve = await loadHighs();
+  it('counts a doubled launch once', () => {
     const window = 5 * HOUR;
     const options = capacityVariants(menu, window);
-    const result = solveWith(problemOf([...options], { gemBudget: 12, eventWindowSeconds: window }), solve);
+    const result = solveWith(problemOf(options, { gemBudget: 12, eventWindowSeconds: window }), solve);
     const cost = result.allocation.reduce((sum, n, i) => sum + n * options[i].cost, 0);
     expect(cost).toBeLessThanOrEqual(12);
-    // Twelve 1-gem ships, the three that go up inside the window in each slot doubled.
+    // Twelve 1-gem ships, of which three a slot go up inside the window and are doubled.
     const crafts = result.allocation.reduce((sum, n, i) => sum + n * (options[i].yieldVector.get('B') ?? 0), 0);
     expect(crafts).toBeCloseTo(2 * 9 + 3, 9);
   });
 });
 
-describe('the budget rule', () => {
+describe('the gem budget in the model and the judge', () => {
   const normalized = (gemBudget?: number) =>
     normalizeProblem(problemOf([], gemBudget === undefined ? {} : { gemBudget }));
 
-  it('is absent for no limit, and permits nothing when malformed', () => {
+  it('is no limit when absent, and allows nothing when malformed', () => {
     expect('gemBudget' in normalized()).toBe(false);
     expect(buildModel(problemOf([])).gemBudget).toBe(Infinity);
     for (const bad of [NaN, -1, Infinity]) expect(normalized(bad).gemBudget).toBe(0);
@@ -170,18 +159,18 @@ describe('the budget rule', () => {
     expect(buildModel(problemOf(options, { gemBudget: 5 })).groups).toHaveLength(0);
   });
 
-  it('never lets a dearer ship stand in for a cheaper one', () => {
-    // The second is better at everything but its price, so without a budget it dominates the first.
+  it('keeps a cheaper ship that a dearer one would otherwise dominate', () => {
+    // The second is better at everything but its price.
     const options = [priced(makeOpt(2, 2 * HOUR, [['B', 1]]), 1), priced(makeOpt(1, HOUR, [['B', 2]]), 3)];
     expect(buildModel(problemOf(options)).groups.map(g => g.members)).toEqual([[1]]);
     expect(buildModel(problemOf(options, { gemBudget: 5 })).groups).toHaveLength(2);
   });
 
-  it('is what the judge holds a plan to as well', () => {
+  it('makes the judge score a plan over the budget as impossible', () => {
     const model = buildModel(problemOf([priced(makeOpt(1, HOUR, [['B', 1]]), 2)], { gemBudget: 5 }));
     expect(exceedsGemBudget(model, [2])).toBe(false);
     expect(exceedsGemBudget(model, [3])).toBe(true);
-    expect(evaluateCounts(model, [2], STEERING_PRECISION).logJoint).toBeGreaterThan(-Infinity);
-    expect(evaluateCounts(model, [3], STEERING_PRECISION).logJoint).toBe(-Infinity);
+    expect(steeringLogJoint(model, [2])).toBeGreaterThan(-Infinity);
+    expect(steeringLogJoint(model, [3])).toBe(-Infinity);
   });
 });

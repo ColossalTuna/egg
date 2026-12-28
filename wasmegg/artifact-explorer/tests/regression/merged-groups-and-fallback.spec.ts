@@ -1,5 +1,6 @@
-// Regressions for three solver findings: a merged group's cap follows the member it launches, a gem cap
-// that cannot bind writes no row, and the MILP-free fallback runs whenever the search launches nothing.
+// Three solver defects without ids. Two options merged into one group could get the launch cap of the member that is
+// not launched. A gem cap that could not bind still wrote its row, which threw when no scale fits it. The fallback
+// without a MILP was skipped when the empty plan had a finite score.
 
 import { describe, expect, it } from 'vitest';
 import { buildModel } from 'lib/mission-optimizer/solver/model';
@@ -15,8 +16,8 @@ function priced(opt: LaunchOption, cost: number): LaunchOption {
 }
 
 describe("a merged group's cap is its representative's", () => {
-  // 0.12 and 0.12000000000000001 both divide 3 into a fraction of exactly 0.04, so they merge, but
-  // `maxLaunches(3, ·)` floors them to 25 and 24. The group launches the cheaper one, so it may fly 25.
+  // 0.12 / 3 and 0.12000000000000001 / 3 are the same double, so the options merge, but `maxLaunches(3, cost)` is 25
+  // for one and 24 for the other. The group launches the cheaper one, so its cap is 25.
   it.each([
     ['cheap first', [0.12, 0.12000000000000001]],
     ['dear first', [0.12000000000000001, 0.12]],
@@ -40,8 +41,8 @@ describe("a merged group's cap is its representative's", () => {
 });
 
 describe('a gem cap that cannot bind writes no row', () => {
-  // Fractions 1e-40 and 0.01: no scale fits both inside HiGHS's window, so writing the row throws
-  // RowRangeError. Each group is capped at 30 launches by time, 30 * (1e-40 + 0.01) < 1, so it bounds nothing.
+  // The costs are 1e-40 and 0.01 of the budget. No scale fits both in one row, so writing it throws RowRangeError. Time
+  // caps each group at 30 launches, and 30 * (1e-40 + 0.01) < 1, so the cap cannot bind.
   function problemAt(gemBudget: number, firstCost = 1): PlanProblem {
     return {
       options: [priced(makeOpt(1, 10, [['B', 1]]), firstCost), priced(makeOpt(1, 10, [], [['A', 0.5]]), 1e38)],
@@ -64,7 +65,7 @@ describe('a gem cap that cannot bind writes no row', () => {
   });
 
   it('keeps the row when the cap can bind', () => {
-    // Each group fits the 2e39 budget alone (30 at 5e37, 20 at 1e38), but not both at their caps.
+    // Each group fits the 2e39 budget alone (30 at 5e37, 20 at 1e38), but not both together.
     const model = buildModel(problemAt(2e39, 5e37));
     expect(model.groups.map(g => g.cap).sort()).toEqual([20, 30]);
     expect(gemCapIsSlack(model)).toBe(false);
@@ -79,8 +80,8 @@ describe('a gem cap that cannot bind writes no row', () => {
 
 describe('the fallback runs when the empty plan scores on owned inventory alone', () => {
   it('launches when a single-group plan beats the inventory baseline', async () => {
-    // One owned B crafts A at 10%, so the empty plan scores log(0.1), a finite value. Legendary yields of
-    // 1 and 1e-30 in one score row throw RowRangeError, so the OA search offers nothing.
+    // One owned B crafts A at 10%, so the empty plan scores log(0.1). Legendary yields of 1 and 1e-30 in one score row
+    // throw RowRangeError, so the search offers no plan.
     const solve = await loadHighs();
     const problem: PlanProblem = {
       options: [makeOpt(1, 2, [], [['A', 1]]), makeOpt(1, 1, [], [['A', 1e-30]])],

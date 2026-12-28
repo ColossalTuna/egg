@@ -5,12 +5,11 @@ import type { OptimizerSolution, RecipeDAG } from 'lib/mission-optimizer/types';
 import { makeNode, makeOpt } from '../unit/spec-helpers';
 import { bruteForceBestJoint, RANKING_SLOP_JOINT } from './enumerate';
 import { evaluateAllocation, evaluateAllocationJoint, OracleInstance, targetQ } from './evaluate';
-import { FAMILIES, Family, generateInstance } from './generate';
+import { FAMILIES, generateInstance } from './generate';
 
 const GAP_TOL = Number(process.env.ORACLE_GAP_TOL ?? 1e-3);
 const SMOKE_GAP_TOL = Math.max(GAP_TOL, 0.05);
-// The oracle may lose only within float pre-ranking tolerance, not the solver
-// heuristic's GAP_TOL. Share the ranking constant with the enumerator.
+// How far the plan may beat the enumeration, which is supposed to be exhaustive: only by its float ranking error.
 const REVERSE_GAP_TOL = RANKING_SLOP_JOINT;
 const DEEP = process.env.RUN_ORACLE === '1';
 const BUDGET_MS = Number(process.env.ORACLE_TIME_BUDGET_MS ?? 25 * 60_000);
@@ -42,8 +41,8 @@ async function runOptimizer(inst: OracleInstance): Promise<OptimizerSolution> {
   });
 }
 
-// choiceHistory entries don't carry the option id, but the generator
-// guarantees each option a unique (fuel, time, target) triple.
+// `choiceHistory` entries do not carry the option id, but the generator gives every option a unique
+// (fuel, time, target).
 function reconstructAllocation(inst: OracleInstance, solution: OptimizerSolution): number[] {
   const allocation = new Array<number>(inst.options.length).fill(0);
   for (const launch of solution.choiceHistory) {
@@ -66,6 +65,7 @@ function reconstructAllocation(inst: OracleInstance, solution: OptimizerSolution
   return allocation;
 }
 
+// What `optimizeFull` says an allocation is worth: it is offered one launch that drops what the whole allocation drops.
 async function solverPricesAllocation(inst: OracleInstance, allocation: number[]): Promise<number> {
   const yields = new Map<string, number>();
   const legendary = new Map<string, number>();
@@ -107,7 +107,7 @@ async function checkInstance(inst: OracleInstance, gapTol = GAP_TOL): Promise<In
   const planEval = evaluateAllocationJoint(inst, allocation);
   const oracle = bruteForceBestJoint(inst);
   const signedGap = oracle.bestJointProbability - planEval.jointProbability;
-  // A negative gap beyond tolerance indicates an oracle regression. Do not clamp it away.
+  // The plan beating an exhaustive search is an oracle failure, so it is reported before the gap is clamped.
   if (-signedGap > REVERSE_GAP_TOL) {
     fail(
       'oracle',
@@ -182,8 +182,7 @@ function assertNoFailures(outcomes: InstanceOutcome[]): void {
       byBucket.set(key, (byBucket.get(key) ?? 0) + 1);
     }
     console.log(`failure breakdown: ${[...byBucket].map(([k, n]) => `${k}=${n}`).join(', ')}`);
-    // sample a few failures of every kind so a flood of one kind can't hide
-    // the others
+    // A few of every kind, so that many of one kind do not hide the others.
     const byKind = new Map<string, InstanceFailure[]>();
     for (const f of failures) {
       const list = byKind.get(f.kind) ?? [];
@@ -192,7 +191,7 @@ function assertNoFailures(outcomes: InstanceOutcome[]): void {
       }
       byKind.set(f.kind, list);
     }
-    for (const [, list] of byKind) {
+    for (const list of byKind.values()) {
       for (const f of list) {
         console.log(`  ${f.family} seed=${f.seed} [${f.kind}] ${f.detail}`);
       }
@@ -232,7 +231,7 @@ describe('oracle calibration', () => {
         ['b', 1.5],
       ]),
     };
-    // crafts limited by b: min(5/2, 1.5) = 1.5
+    // `b` limits the crafts: min(5/2, 1.5) = 1.5.
     const crafts = 1.5;
     const expected = 1 - Math.exp(-crafts * targetQ(inst, 't'));
 
@@ -257,7 +256,7 @@ describe('oracle calibration', () => {
       timeCapacityPerSlot: 100,
       ownedStock: new Map(),
     };
-    // no craftable supply at all, so the only play is 3 launches of drops
+    // Nothing to craft from, so the best plan is 3 launches for their drops.
     const expected = 1 - Math.exp(-3 * 0.125);
     const theirs = await runOptimizer(inst);
     expect(theirs.craftProbability).toBeCloseTo(0, 6);
@@ -291,7 +290,7 @@ describe('oracle calibration', () => {
       timeCapacityPerSlot: 0,
       ownedStock: new Map([['a', 4]]),
     };
-    // each craft consumes 1 mid (2a) + 1a = 3a, so crafts = 4/3
+    // A craft uses 1 mid (2a) and 1a, so 4a make 4/3 crafts.
     const crafts = 4 / 3;
     const mine = evaluateAllocation(inst, []);
     expect(mine.expectedCrafts).toBeCloseTo(crafts, 9);
@@ -311,14 +310,14 @@ describe('oracle calibration', () => {
       timeCapacityPerSlot: 100,
       ownedStock: new Map([['a', 1]]),
     };
-    // 2 launches -> inventory a = 1 + 3 = 4 -> crafts = 2
+    // 2 launches bring a to 1 + 3 = 4, which makes 2 crafts.
     const expected = 1 - Math.exp(-2 * targetQ(inst, 't'));
     const theirs = await runOptimizer(inst);
     expect(theirs.bestProbability).toBeCloseTo(expected, 6);
     expect(evaluateAllocation(inst, [2]).probability).toBeCloseTo(expected, 9);
   });
 
-  test('multi-target allocation balances instead of favoring the higher-value target (joint/AND objective)', async () => {
+  test('two targets share an ingredient instead of the likelier one taking it all', async () => {
     const inst: OracleInstance = {
       label: 'probe',
       seed: 0,
@@ -336,11 +335,11 @@ describe('oracle calibration', () => {
     };
     const theirs = await runOptimizer(inst);
     const crafts = theirs.perTarget.map(p => p.expectedCrafts);
-    expect(Math.min(...crafts)).toBeGreaterThan(0.5); // balanced, not all-or-nothing
+    expect(Math.min(...crafts)).toBeGreaterThan(0.5);
     expect(theirs.jointProbability).toBeCloseTo(0.409536, 2);
   });
 
-  test('three-target joint plan matches the independent oracle (n=3, exercises N-general Frank-Wolfe)', async () => {
+  test('three targets with a shared ingredient match the oracle', async () => {
     const inst: OracleInstance = {
       label: 'probe-n3',
       seed: 0,
@@ -362,13 +361,12 @@ describe('oracle calibration', () => {
     const theirs = await runOptimizer(inst);
     const crafts = theirs.perTarget.map(p => p.expectedCrafts);
     expect(theirs.perTarget).toHaveLength(3);
-    expect(Math.min(...crafts)).toBeGreaterThan(0); // every target gets a share
+    expect(Math.min(...crafts)).toBeGreaterThan(0);
   });
 
-  test('three-target joint plan where targets consume each other (n=3 dependency chain)', async () => {
-    // Dependency chain: t0 feeds t1 feeds t2, so crafting up the chain
-    // consumes the lower targets even though each craft is its own legendary
-    // roll. A naive "split the shared ingredient" shortcut mishandles this.
+  test('three targets that go into one another match the oracle', async () => {
+    // t0 goes into t1 and t1 into t2, so crafting t2 uses up the lower targets, though each craft of those was a
+    // legendary roll of its own.
     const inst: OracleInstance = {
       label: 'probe-chain',
       seed: 0,
@@ -399,10 +397,10 @@ describe('oracle calibration', () => {
   });
 });
 
-// Assert enumeration counts derived from constraints to catch incomplete searches.
+// The expected counts follow from the constraints, so an incomplete search fails.
 describe('the enumeration behind the oracle', () => {
   const NUM_SLOTS = 3;
-  // One craft per unit of 'a', so an allocation's value is just how much 'a' it buys.
+  // One craft per unit of 'a', so an allocation is worth the 'a' it brings.
   const oneForOne = (pCraft: number): RecipeDAG =>
     new Map([makeNode('a', true), makeNode('t', false, [['a', 1]], pCraft)].map(n => [n.id, n]));
 
@@ -414,8 +412,7 @@ describe('the enumeration behind the oracle', () => {
       dag: oneForOne(0.5),
       targets: ['t'],
       fuelCapacity: 4,
-      // Three slots of two time units hold six one-unit missions and fuel pays for at most four, so packing
-      // never binds: the feasible set is exactly the lattice under the fuel line.
+      // Three slots of two time units hold six one-unit missions, and fuel pays for at most four, so only fuel binds.
       timeCapacityPerSlot: 2,
       ownedStock: new Map(),
     };
@@ -431,17 +428,16 @@ describe('the enumeration behind the oracle', () => {
     const res = bruteForceBestJoint(inst);
     expect(res.feasibleCount).toBe(feasible.length);
     expect(res.evaluatedCount).toBe(maximal.length);
-    // Both options yield one 'a', so spending the fuel on the cheap one buys the most crafts.
+    // Both options yield one 'a', so the cheap one buys the most crafts.
     expect(res.bestAllocation).toEqual([0, 4]);
     expect(res.bestJointProbability).toBeCloseTo(1 - Math.exp(-4 * targetQ(inst, 't')), 12);
   });
 
-  test('is stopped by the three-slot packing check, not by fuel', () => {
+  test('stops at what three slots can hold when fuel would pay for more', () => {
     const inst: OracleInstance = {
       label: 'enum-packing',
       seed: 0,
-      // Two 3-unit missions never share a 4-unit slot, so the three slots hold three launches. Fuel would
-      // pay for ten; if the enumeration ignored packing it would find them.
+      // Two 3-unit missions do not share a 4-unit slot, so three slots hold three launches. Fuel would pay for ten.
       options: [makeOpt(1, 3, [['a', 1]])],
       dag: oneForOne(0.5),
       targets: ['t'],
@@ -456,17 +452,16 @@ describe('the enumeration behind the oracle', () => {
     expect(res.bestJointProbability).toBeCloseTo(1 - Math.exp(-NUM_SLOTS * targetQ(inst, 't')), 12);
   });
 
-  test('returns the ranking winner when every candidate is inside the absolute near-tie band', () => {
+  test('returns the best candidate when every one is within the ranking slop', () => {
     const fuel = 12;
     const inst: OracleInstance = {
       label: 'enum-nearties',
       seed: 0,
-      // Identical cost, and only the first option yields anything, so the enumeration walks from the worst
-      // maximal allocation to the best and the winner is the very last one it sees.
+      // The costs are equal and only the first option yields anything, so the enumeration meets the best maximal
+      // allocation last.
       options: [makeOpt(1, 1, [['a', 1]]), makeOpt(1, 1, [])],
-      // A craft probability this small puts every candidate's joint probability below RANKING_SLOP_JOINT,
-      // which makes the whole field one near-tie. A finalist list bounded by arrival order then keeps the
-      // eight worst and discards the winner.
+      // So small that every candidate scores below RANKING_SLOP_JOINT and all of them are near-ties. A capped list of
+      // finalists would keep the first ones, which are the worst.
       dag: oneForOne(1e-8),
       targets: ['t'],
       fuelCapacity: fuel,
@@ -474,7 +469,7 @@ describe('the enumeration behind the oracle', () => {
       ownedStock: new Map(),
     };
     const res = bruteForceBestJoint(inst);
-    // Every (x, y) with x + y <= fuel is feasible; the maximal ones are those that spend all of it.
+    // Every (x, y) with x + y <= fuel is feasible, and the maximal ones spend all of it.
     expect(res.feasibleCount).toBe(((fuel + 1) * (fuel + 2)) / 2);
     expect(res.evaluatedCount).toBe(fuel + 1);
     expect(res.bestJointProbability).toBeLessThan(RANKING_SLOP_JOINT);
@@ -514,7 +509,7 @@ describe.skipIf(!DEEP)('oracle deep fuzz', () => {
             break outer;
           }
           try {
-            const inst = generateInstance(family as Family, seed);
+            const inst = generateInstance(family, seed);
             if (!inst) {
               skipped++;
               continue;

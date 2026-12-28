@@ -1,7 +1,5 @@
-// The app's sleep model (`lib/mission-optimizer/sleep.ts`) and what `optimizeFull` does with it. The solver's side of a
-// sleep-aware problem is the arena's subject; what is tested here is the part the arena never sees, because
-// the arena builds its own variants: that the app's menu is the same rule, and that the plan it hands the
-// card is the one the solver laid out.
+// The app's sleep model (`lib/mission-optimizer/sleep.ts`) and the plans `optimizeFull` makes with it. The arena has
+// its own copy of the variant rules, so the tests here compare the two copies.
 
 import { describe, it, expect } from 'vitest';
 
@@ -17,6 +15,7 @@ import {
   wakeOffsetSecondsOf,
 } from 'lib/mission-optimizer/sleep';
 import { MAX_SLEEP_HOURS } from 'lib/mission-optimizer/schedule-settings';
+import type { LaunchSolution } from 'lib/mission-optimizer/types';
 import { isMissionFilters, newMissionFilters, type MissionFilters } from '@/store/schema';
 import {
   sleepCapacity as arenaSleepCapacity,
@@ -24,19 +23,23 @@ import {
   startVariants as arenaStartVariants,
   wakeOffsetOf as arenaWakeOffsetOf,
 } from '../arena/sleep';
-import { craftDag, makeOpt, makeSolution } from './spec-helpers';
+import { craftArgs, HOUR, isOvernight, makeChoice, makeOpt, makeSolution, shipsLaunched, SLEEP } from './spec-helpers';
 
-const HOUR = 3600;
 const DAY = 24 * HOUR;
-const EIGHT_HOURS = 8 * HOUR;
 
-const variantsOf = (hours: number, sleep = EIGHT_HOURS) => {
+// Launches from 0 seconds to four days, for comparing the app with the arena. The last two match a waking window and a
+// day exactly.
+const LAUNCHES: { id: string; actualTime: number }[] = [];
+for (let seconds = 0; seconds <= 4 * DAY; seconds += 1234) LAUNCHES.push({ id: `d${seconds}`, actualTime: seconds });
+LAUNCHES.push({ id: 'w', actualTime: 16 * HOUR }, { id: 'day', actualTime: DAY });
+
+// The variants of one ship under 8 hours of sleep, as [id, hours charged, nights].
+const variantsOf = (hours: number) => {
   const option: { id: string; actualTime: number; nights?: number } = { id: 'x', actualTime: hours * HOUR };
-  return sleepVariants([option], sleep).map(v => [v.id, v.actualTime / HOUR, v.nights]);
+  return sleepVariants([option], SLEEP).map(v => [v.id, v.actualTime / HOUR, v.nights]);
 };
 
 describe('sleepVariants', () => {
-  // The worked examples of a 16-hour waking window and an 8-hour night.
   it('gives a short ship a daytime variant and a zero-second launch at bedtime', () => {
     expect(variantsOf(1 / 3)).toEqual([
       ['x', 1 / 3, 0],
@@ -63,7 +66,7 @@ describe('sleepVariants', () => {
     const [one, two] = variantsOf(28.8);
     expect(one[1]).toBeCloseTo(20.8, 9);
     expect(one[2]).toBe(1);
-    // Two nights enclose one whole waking window, which is the least it can then cost.
+    // Between two nights lies one whole waking window, so two nights cost at least that.
     expect(two).toEqual(['x~night2', 16, 2]);
 
     const extended = variantsOf(38.4);
@@ -72,28 +75,26 @@ describe('sleepVariants', () => {
     expect(extended[1][1]).toBeCloseTo(22.4, 9);
   });
 
-  it('splits the floored charge, so the effort floor reaches overnight launches too', () => {
-    // A 20-minute ship at Low effort is charged a day. Launched once a day it spans one night or two, and
-    // either way costs a whole waking window: sleep must not make Low cheaper than it is without.
+  it('splits the duration after the effort floor, so the floor applies to overnight launches too', () => {
+    // At Low effort a 20-minute ship is charged a day. Over one night or two it has to cost a whole waking window, or
+    // sleep would make Low effort cheaper.
     expect(variantsOf(24)).toEqual([
       ['x~night1', 16, 1],
       ['x~night2', 16, 2],
     ]);
   });
 
-  it('carries the rest of the option through untouched', () => {
+  it('keeps the other fields of the option', () => {
     const option = { id: 'a', actualTime: HOUR, rawTime: 600, cost: 7 };
-    for (const variant of sleepVariants([option], EIGHT_HOURS)) {
+    for (const variant of sleepVariants([option], SLEEP)) {
       expect(variant.rawTime).toBe(600);
       expect(variant.cost).toBe(7);
     }
     expect(option).toEqual({ id: 'a', actualTime: HOUR, rawTime: 600, cost: 7 });
   });
 
-  it('returns the menu itself, untouched, with no sleep', () => {
-    // Regression: a zero-length night used to give every option a `~night<m>` twin charging its whole duration
-    // and a night it does not spend, where the arena's copy (and `capacityVariants` for a zero window) returns
-    // the menu as given.
+  it('returns the menu itself with no sleep', () => {
+    // A `~night<m>` variant here would be charged a night that does not exist.
     const menu = [
       { id: 'a', actualTime: HOUR },
       { id: 'b', actualTime: 2 * DAY },
@@ -107,63 +108,56 @@ describe('sleepVariants', () => {
     ]);
   });
 
-  // The arena judges plans against its own copy of this rule. The two are separate on purpose, and this is
-  // what keeps them the same rule.
   it('agrees with the arena on every duration and sleep window', () => {
-    const options = [];
-    for (let seconds = 0; seconds <= 4 * DAY; seconds += 1234) options.push({ id: `d${seconds}`, actualTime: seconds });
-    options.push({ id: 'w', actualTime: 16 * HOUR }, { id: 'day', actualTime: DAY });
     for (const hours of [0, 0.5, 4, 6, 8, 10, 12, MAX_SLEEP_HOURS]) {
-      expect(sleepVariants(options, hours * HOUR)).toEqual(arenaSleepVariants(options, hours * HOUR));
+      expect(sleepVariants(LAUNCHES, hours * HOUR)).toEqual(arenaSleepVariants(LAUNCHES, hours * HOUR));
     }
   });
 });
 
 describe('startVariants', () => {
-  // Twenty hours awake with an 8-hour night: four hours of it left, the first wake-up four hours in.
+  // The plan starts 20 hours after waking, so four hours of the 8-hour night are left. As [id, waking hours charged,
+  // nights, hours until landing].
   const at = (hours: number, horizon = 3 * DAY) =>
-    startVariants([{ id: 'x', actualTime: hours * HOUR }], EIGHT_HOURS, 20 * HOUR, horizon).map(v => [
+    startVariants([{ id: 'x', actualTime: hours * HOUR }], SLEEP, 20 * HOUR, horizon).map(v => [
       v.id,
       v.actualTime / HOUR,
       v.nights,
       v.atStartSeconds! / HOUR,
     ]);
 
-  it('takes nothing from a ship back before the first wake-up, and holds the slot to its landing', () => {
+  it('charges nothing for a ship back before the first wake-up, and holds the slot until it lands', () => {
     expect(at(1)).toEqual([['x~start', 0, 0, 1]]);
     expect(at(4)).toEqual([['x~start', 0, 0, 4]]);
   });
 
-  it('takes the waking hours after the wake-up a ship is still out for', () => {
+  it('charges the waking hours a ship is still out for after the first wake-up', () => {
     expect(at(10)).toEqual([['x~start', 6, 0, 10]]);
-    // Landing at bedtime, the whole first day.
+    // It lands at bedtime, so it is charged the whole first day.
     expect(at(20)).toEqual([['x~start', 16, 0, 20]]);
   });
 
-  it('takes the night a ship lands in, and the day before it, but no night the horizon cuts', () => {
+  it('charges the night a ship lands in, unless the horizon ends before it does', () => {
     expect(at(24)).toEqual([['x~start', 16, 1, 24]]);
     expect(at(30)).toEqual([['x~start', 18, 1, 30]]);
-    // With the horizon a day, the night it lands in is no part of the budget.
+    // A one-day horizon ends inside that night, so the budget does not contain it.
     expect(at(24, DAY)).toEqual([['x~start', 16, 0, 24]]);
     expect(at(25, DAY)).toEqual([]);
   });
 
-  it('is nothing unless the plan starts in the night', () => {
+  it('returns no variants unless the plan starts in the night', () => {
     for (const wake of [0, 4 * HOUR, 16 * HOUR]) {
-      expect(startVariants([{ id: 'x', actualTime: HOUR }], EIGHT_HOURS, wake, DAY)).toEqual([]);
+      expect(startVariants([{ id: 'x', actualTime: HOUR }], SLEEP, wake, DAY)).toEqual([]);
     }
     expect(startVariants([{ id: 'x', actualTime: HOUR }], 0, 20 * HOUR, DAY)).toEqual([]);
   });
 
   it('agrees with the arena on every charge, offset, horizon and sleep window', () => {
-    const options = [];
-    for (let seconds = 0; seconds <= 4 * DAY; seconds += 1234) options.push({ id: `d${seconds}`, actualTime: seconds });
-    options.push({ id: 'w', actualTime: 16 * HOUR }, { id: 'day', actualTime: DAY });
-    for (const sleep of [4 * HOUR, EIGHT_HOURS, 12 * HOUR, MAX_SLEEP_HOURS * HOUR]) {
+    for (const sleep of [4 * HOUR, SLEEP, 12 * HOUR, MAX_SLEEP_HOURS * HOUR]) {
       for (const hours of [0, 12, 16, 17, 20, 23, 23.9]) {
         for (const horizon of [HOUR, 5 * HOUR, DAY, 2.5 * DAY, 4 * DAY]) {
-          expect(startVariants(options, sleep, hours * HOUR, horizon)).toEqual(
-            arenaStartVariants(options, sleep, hours * HOUR, horizon)
+          expect(startVariants(LAUNCHES, sleep, hours * HOUR, horizon)).toEqual(
+            arenaStartVariants(LAUNCHES, sleep, hours * HOUR, horizon)
           );
         }
       }
@@ -173,13 +167,13 @@ describe('startVariants', () => {
 
 describe('sleepCapacity', () => {
   it('counts whole days as a waking window and a night each', () => {
-    expect(sleepCapacity(3 * DAY, EIGHT_HOURS)).toEqual({ wakingSecondsPerSlot: 48 * HOUR, nightsPerSlot: 3 });
+    expect(sleepCapacity(3 * DAY, SLEEP)).toEqual({ wakingSecondsPerSlot: 48 * HOUR, nightsPerSlot: 3 });
   });
 
   it('gives a trailing partial day its waking hours and no night', () => {
-    expect(sleepCapacity(2.5 * DAY, EIGHT_HOURS)).toEqual({ wakingSecondsPerSlot: 44 * HOUR, nightsPerSlot: 2 });
-    // Past bedtime on the last day there is nothing more to launch into.
-    expect(sleepCapacity(2 * DAY + 20 * HOUR, EIGHT_HOURS)).toEqual({
+    expect(sleepCapacity(2.5 * DAY, SLEEP)).toEqual({ wakingSecondsPerSlot: 44 * HOUR, nightsPerSlot: 2 });
+    // The last day ends after bedtime, so all of its waking hours count.
+    expect(sleepCapacity(2 * DAY + 20 * HOUR, SLEEP)).toEqual({
       wakingSecondsPerSlot: 48 * HOUR,
       nightsPerSlot: 2,
     });
@@ -195,7 +189,7 @@ describe('sleepCapacity', () => {
 
   it('agrees with the arena on every horizon, wake offset and sleep window', () => {
     for (const horizon of [0, 1, HOUR, 15 * HOUR, DAY, DAY + 1, 2.5 * DAY, 30 * DAY, NaN, -5]) {
-      for (const sleep of [4 * HOUR, EIGHT_HOURS, 12 * HOUR, 16 * HOUR]) {
+      for (const sleep of [4 * HOUR, SLEEP, 12 * HOUR, 16 * HOUR]) {
         for (const hours of [0, 0.5, 4, 8, 12, 16, 17, 20, 23, 23.9]) {
           const wake = wakeOffsetSecondsOf(hours * HOUR, sleep);
           expect(sleepCapacity(horizon, sleep, wake)).toEqual(arenaSleepCapacity(horizon, sleep, wake));
@@ -206,90 +200,82 @@ describe('sleepCapacity', () => {
 });
 
 describe('the sleep setting', () => {
-  it('is read as 0 by the app without sleep or past a day, and like the arena otherwise', () => {
+  it('reads the wake offset as 0 without sleep or from a day up, and like the arena otherwise', () => {
     for (const value of [undefined, 0, -1, NaN, Infinity, DAY, 30 * HOUR]) {
-      expect(wakeOffsetSecondsOf(value, EIGHT_HOURS)).toBe(0);
+      expect(wakeOffsetSecondsOf(value, SLEEP)).toBe(0);
     }
     expect(wakeOffsetSecondsOf(5 * HOUR, 0)).toBe(0);
-    for (const sleep of [4 * HOUR, EIGHT_HOURS, 12 * HOUR]) {
+    for (const sleep of [4 * HOUR, SLEEP, 12 * HOUR]) {
       for (const hours of [0, 1, 5.5, 12, 16, 19, 23]) {
         expect(wakeOffsetSecondsOf(hours * HOUR, sleep)).toBe(arenaWakeOffsetOf(hours * HOUR, sleep));
       }
     }
   });
 
-  it('reads anything that is not a usable window as none', () => {
+  it('reads an unusable sleep window as none', () => {
     for (const value of [undefined, 0, -1, NaN, Infinity]) expect(sleepSecondsOf(value)).toBe(0);
-    expect(sleepSecondsOf(EIGHT_HOURS)).toBe(EIGHT_HOURS);
+    expect(sleepSecondsOf(SLEEP)).toBe(SLEEP);
     expect(sleepSecondsOf(23 * HOUR)).toBe(MAX_SLEEP_SECONDS);
   });
 
-  it('defaults to planning around the clock', () => {
+  it('defaults to no sleep', () => {
     expect(newMissionFilters().sleepHours).toBe(0);
   });
 
-  it('accepts filters saved before the setting existed', () => {
-    const older: Partial<MissionFilters> = newMissionFilters();
-    delete older.sleepHours;
-    expect(isMissionFilters(older)).toBe(true);
-    expect(isMissionFilters({ ...older, sleepHours: 8 })).toBe(true);
-    expect(isMissionFilters({ ...older, sleepHours: '8' })).toBe(false);
+  it('accepts stored filters without sleepHours, and rejects a mistyped one', () => {
+    const stored: Partial<MissionFilters> = newMissionFilters();
+    delete stored.sleepHours;
+    expect(isMissionFilters(stored)).toBe(true);
+    expect(isMissionFilters({ ...stored, sleepHours: 8 })).toBe(true);
+    expect(isMissionFilters({ ...stored, sleepHours: '8' })).toBe(false);
   });
 
-  it('accepts filters saved before sleep could be switched off, and reads them as on exactly when hours were set', () => {
-    const older: Partial<MissionFilters> = newMissionFilters();
-    delete older.sleepEnabled;
-    expect(isMissionFilters({ ...older, sleepHours: 8 })).toBe(true);
-    expect(isMissionFilters({ ...older, sleepEnabled: 'on' })).toBe(false);
+  it('accepts stored filters without sleepEnabled, and rejects a mistyped one', () => {
+    const stored: Partial<MissionFilters> = newMissionFilters();
+    delete stored.sleepEnabled;
+    expect(isMissionFilters({ ...stored, sleepHours: 8 })).toBe(true);
+    expect(isMissionFilters({ ...stored, sleepEnabled: 'on' })).toBe(false);
     expect(newMissionFilters().sleepEnabled).toBe(false);
   });
 
-  it('accepts filters saved before the time since waking existed, and rejects a mistyped one', () => {
-    const older: Partial<MissionFilters> = newMissionFilters();
-    delete older.hoursSinceWake;
-    expect(isMissionFilters(older)).toBe(true);
-    expect(isMissionFilters({ ...older, hoursSinceWake: 3.5 })).toBe(true);
-    expect(isMissionFilters({ ...older, hoursSinceWake: '3.5' })).toBe(false);
+  it('accepts stored filters without hoursSinceWake, and rejects a mistyped one', () => {
+    const stored: Partial<MissionFilters> = newMissionFilters();
+    delete stored.hoursSinceWake;
+    expect(isMissionFilters(stored)).toBe(true);
+    expect(isMissionFilters({ ...stored, hoursSinceWake: 3.5 })).toBe(true);
+    expect(isMissionFilters({ ...stored, hoursSinceWake: '3.5' })).toBe(false);
     expect(newMissionFilters().hoursSinceWake).toBe(0);
   });
 });
 
 describe('optimizeFull with a sleep window', () => {
-  // One-hour launches of a leaf the target is crafted from, and nothing else limiting the plan: the more
-  // launches, the better, so the plan is as many as the days hold.
-  const args = (horizon: number) => ({
-    options: [makeOpt(1, HOUR, [['B', 1]])],
-    recipeDag: craftDag(0.1),
-    desiredArtifactNodeIds: ['A'],
-    fuelCapacity: 1e9,
-    timeCapacityPerSlot: horizon,
-    ownedStock: new Map<string, number>(),
-  });
-  const launched = (choices: { nights?: number; numShipsLaunched: number }[], overnight: boolean) =>
-    choices.filter(c => (c.nights ?? 0) > 0 === overnight).reduce((n, c) => n + c.numShipsLaunched, 0);
+  // One-hour ships that bring an ingredient of the target. Only time limits the plan, so it flies as many as fit.
+  const args = (horizon: number) =>
+    craftArgs([makeOpt(1, HOUR, [['B', 1]])], { fuelCapacity: 1e9, timeCapacityPerSlot: horizon });
+  const daytime = (choice: LaunchSolution) => !isOvernight(choice);
 
-  it('is the plan it always was when the window is absent or zero', async () => {
+  it('plans around the clock when the sleep window is absent or zero', async () => {
     const around = await optimizeFull(args(3 * DAY));
     expect(around.sleepSeconds).toBeUndefined();
     expect(around.choiceHistory.every(c => !('nights' in c))).toBe(true);
-    expect(launched(around.choiceHistory, false)).toBe(3 * 72);
+    expect(shipsLaunched(around, daytime)).toBe(3 * 72);
     expect(await optimizeFull({ ...args(3 * DAY), sleepSeconds: 0 })).toEqual(around);
   });
 
   it('fills each waking window and flies one ship through each night', async () => {
     const around = await optimizeFull(args(3 * DAY));
-    const plan = await optimizeFull({ ...args(3 * DAY), sleepSeconds: EIGHT_HOURS });
+    const plan = await optimizeFull({ ...args(3 * DAY), sleepSeconds: SLEEP });
 
-    expect(plan.sleepSeconds).toBe(EIGHT_HOURS);
+    expect(plan.sleepSeconds).toBe(SLEEP);
     // Sixteen one-hour launches fit a 16-hour day exactly, in each of three slots on each of three days.
-    expect(launched(plan.choiceHistory, false)).toBe(3 * 3 * 16);
-    // The bedtime launch takes no waking time at all, and is still a launch: one per slot per night.
-    expect(launched(plan.choiceHistory, true)).toBe(3 * 3);
-    const bedtime = plan.choiceHistory.find(c => (c.nights ?? 0) > 0)!;
+    expect(shipsLaunched(plan, daytime)).toBe(3 * 3 * 16);
+    // One bedtime launch per slot per night, which takes no waking time.
+    expect(shipsLaunched(plan, isOvernight)).toBe(3 * 3);
+    const bedtime = plan.choiceHistory.find(isOvernight)!;
     expect(bedtime.nights).toBe(1);
     expect(bedtime.actualTime).toBe(0);
 
-    // Each slot's calendar ends when the player wakes on the last morning, which is the horizon.
+    // The last ship of each slot is collected when the player wakes on the last morning, which is the horizon.
     expect(plan.slots).toHaveLength(3);
     for (const slot of plan.slots!) {
       expect(slot.launches).toHaveLength(3 * 17);
@@ -299,21 +285,21 @@ describe('optimizeFull with a sleep window', () => {
     expect(plan.timeUnitsUsed).toBe(3 * DAY);
     expect(plan.runningTimeSeconds).toBe(3 * 17 * HOUR);
 
-    // Sleeping costs launches, so it cannot be worth more than not sleeping.
+    // Sleep costs launches.
     expect(plan.bestProbability).toBeGreaterThan(0);
     expect(plan.bestProbability).toBeLessThan(around.bestProbability);
   });
 
   it('plans a trailing partial day without a night after it', async () => {
-    const plan = await optimizeFull({ ...args(2.5 * DAY), sleepSeconds: EIGHT_HOURS });
+    const plan = await optimizeFull({ ...args(2.5 * DAY), sleepSeconds: SLEEP });
     // Two whole days and twelve waking hours of a third: 44 daytime launches and two nights per slot.
-    expect(launched(plan.choiceHistory, false)).toBe(3 * 44);
-    expect(launched(plan.choiceHistory, true)).toBe(3 * 2);
+    expect(shipsLaunched(plan, daytime)).toBe(3 * 44);
+    expect(shipsLaunched(plan, isOvernight)).toBe(3 * 2);
     expect(plan.timeUnitsUsed).toBe(2.5 * DAY);
   });
 
-  it('returns no plan, rather than an unlaunchable one, when the horizon holds no launch', async () => {
-    const plan = await optimizeFull({ ...args(0.5 * HOUR), sleepSeconds: EIGHT_HOURS });
+  it('returns an empty plan when no launch fits the horizon', async () => {
+    const plan = await optimizeFull({ ...args(0.5 * HOUR), sleepSeconds: SLEEP });
     expect(plan.choiceHistory).toHaveLength(0);
     expect(plan.timeUnitsUsed).toBe(0);
     expect(plan.slots).toBeUndefined();
@@ -323,18 +309,8 @@ describe('optimizeFull with a sleep window', () => {
 describe('legendary sources of a sleep-aware plan', () => {
   it('lists a mission flown by day and overnight as one source', () => {
     const ship = new MissionType(ei.MissionInfo.Spaceship.HENERPRISE, ei.MissionInfo.DurationType.SHORT);
-    const choice = (numShipsLaunched: number, nights: number) => ({
-      ship,
-      actualFuel: 0,
-      actualFuelByEgg: new Map<ei.Egg, number>(),
-      actualTime: 0,
-      nights,
-      target: '',
-      targetAfxId: ei.ArtifactSpec.Name.UNKNOWN,
-      numShipsLaunched,
-      supplyVector: new Map<string, number>(),
-      legendarySupplyVector: new Map([['A', 0.01]]),
-    });
+    const choice = (numShipsLaunched: number, nights: number) =>
+      makeChoice({ ship, nights, numShipsLaunched, legendarySupplyVector: new Map([['A', 0.01]]) });
     const rows = computeMissionLegendaryRows(makeSolution({ choiceHistory: [choice(30, 0), choice(10, 1)] }), 'A');
     expect(rows).toHaveLength(1);
     expect(rows[0].numShipsLaunched).toBe(40);

@@ -1,19 +1,20 @@
-// The 2x mission capacity window: `PlanProblem.eventWindowSeconds` and `LaunchOption.variant` in the model, the
-// duration classes, the `window_k` and `overhang_k` rows and the certifier. See
-// `lib/mission-optimizer/solver/SPEC.md` section 11.
+// The 2x mission capacity window (`lib/mission-optimizer/solver/SPEC.md` section 11): `PlanProblem.eventWindowSeconds`
+// and `LaunchOption.variant` in the model, the duration classes, the `window_k` and `overhang_k` rows, the calendars
+// and the verifier.
 
 import { describe, expect, it } from 'vitest';
 import { buildModel } from 'lib/mission-optimizer/solver/model';
-import { buildOaMilp, effectiveQs, layoutOf, scaleLps } from 'lib/mission-optimizer/solver/milp';
-import { DEFAULT_TUNING, assertVerified, solveWith } from 'lib/mission-optimizer/solver/solve';
+import { layoutOf } from 'lib/mission-optimizer/solver/milp';
+import { assertVerified, solveWith } from 'lib/mission-optimizer/solver/solve';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
-import { normalizeProblem, type PlanProblem, type PlanResult } from 'lib/mission-optimizer/solver/types';
+import { normalizeProblem, type PlanProblem } from 'lib/mission-optimizer/solver/types';
 import { doubledCopiesOnMenu, slotFault } from 'lib/mission-optimizer/solver/verify';
 import type { CapacityVariant, LaunchOption } from 'lib/mission-optimizer/types';
-import { craftDag, makeOpt } from './spec-helpers';
+import { classRow, craftProblem, flownPerOption, makeOpt, matricesOf } from './spec-helpers';
 
-// A doubled copy of `opt`, the way the app's and the arena's variant generators make one: the same flight,
-// twice the drops.
+const solve = await loadHighs();
+
+// The same flight with twice the drops.
 function doubled(opt: LaunchOption, variant: CapacityVariant): LaunchOption {
   const twice = (m: Map<string, number>) => new Map([...m].map(([k, q]) => [k, 2 * q]));
   return {
@@ -26,7 +27,8 @@ function doubled(opt: LaunchOption, variant: CapacityVariant): LaunchOption {
   };
 }
 
-// Each option, then its `event` copy (when it fits the window) and its `overhang` copy.
+// Each option, then its `event` copy (when it fits the window) and its `overhang` copy. Unlike `capacityVariants`, it
+// adds the overhang copies for a window of 0 too, so that the tests can put doubled options on a menu with no window.
 function withDoubles(options: LaunchOption[], window: number): LaunchOption[] {
   return options.flatMap(o => [
     { ...o, variant: 'normal' as const },
@@ -35,24 +37,8 @@ function withDoubles(options: LaunchOption[], window: number): LaunchOption[] {
   ]);
 }
 
-function problemOf(options: LaunchOption[], extra: Partial<PlanProblem> = {}): PlanProblem {
-  return {
-    options,
-    dag: craftDag(0.1),
-    targets: ['A'],
-    fuelCapacity: 1000,
-    timeCapacityPerSlot: 1000,
-    slots: 3,
-    ownedStock: new Map<string, number>(),
-    ...extra,
-  };
-}
-
-function milpOf(problem: PlanProblem) {
-  const model = buildModel(problem);
-  const qs = effectiveQs(model);
-  return { model, milp: buildOaMilp(model, qs, [1], DEFAULT_TUNING.sigmaGrid), scale: scaleLps(model, qs)(0) };
-}
+const problemOf = (options: LaunchOption[], over: Partial<PlanProblem> = {}) =>
+  craftProblem(options, { fuelCapacity: 1000, timeCapacityPerSlot: 1000, ...over });
 
 describe('the event window in the model', () => {
   it('keeps a launch and its doubled copies apart, and never merges event into overhang', () => {
@@ -62,15 +48,15 @@ describe('the event window in the model', () => {
   });
 
   it('does not prune a launch by its own doubled copy', () => {
-    // Regression for the dominance hazard: the doubled copies cost exactly what the normal one does and yield
-    // twice as much, so a dominance test blind to the variant drops the normal one, though the window lets the
-    // doubled ones fly only a few times per slot. Here only the normal one can fill the slots.
+    // The doubled copies cost what the normal one does and yield twice as much, so a dominance test that ignored the
+    // variant would drop the normal one. The window allows only a few doubled launches a slot, and only the normal
+    // one can fill the rest.
     const model = buildModel(problemOf(withDoubles([makeOpt(1, 10, [['B', 1]])], 10), { eventWindowSeconds: 10 }));
     expect(model.groups.map(g => g.variant).sort()).toEqual(['event', 'normal', 'overhang']);
   });
 
   it('still prunes within a variant', () => {
-    // The fast ship's normal copy beats the slow one's, and so do its doubled copies beat theirs.
+    // Each of the fast ship's three copies beats the slow ship's copy of the same variant.
     const slow = makeOpt(1, 20, [['B', 1]]);
     const fast = makeOpt(1, 10, [['B', 1]]);
     const model = buildModel(problemOf(withDoubles([slow, fast], 100), { eventWindowSeconds: 100 }));
@@ -113,32 +99,26 @@ describe('the event window in the model', () => {
 
   it('writes one window row and one overhang row per slot, over the doubled classes only', () => {
     const options = withDoubles([makeOpt(1, 30, [['B', 1]]), makeOpt(2, 300, [['B', 5]])], 100);
-    const { model, milp } = milpOf(problemOf(options, { eventWindowSeconds: 100 }));
-    const layout = layoutOf(model, 'oa');
+    const { layout, milp } = matricesOf(problemOf(options, { eventWindowSeconds: 100 }));
     const rowOf = (name: string) => {
-      const r = milp.rowNames.indexOf(name);
-      expect(r).toBeGreaterThanOrEqual(0);
-      const end = r + 1 < milp.rowCount ? milp.offsets[r + 1] : milp.indices.length;
-      const entries: [number, number][] = [];
-      for (let i = milp.offsets[r]; i < end; i++) entries.push([milp.indices[i], milp.values[i]]);
-      return { entries, upper: milp.rowUpper[r] };
+      const { entries, upper } = classRow(milp, name);
+      return { upper, entries: entries.map(e => [layout.classVariant[e.durationClass], e.value]) };
     };
     for (let k = 0; k < 3; k++) {
-      const window = rowOf(`window_k${k}`);
-      expect(window.upper).toBe(100);
       // The 300-second launch has no event copy at a 100-second window; the 30-second one has.
-      expect(window.entries.map(([col, v]) => [layout.classVariant[Math.floor(col / 3)], v])).toEqual([['event', 30]]);
-      const overhang = rowOf(`overhang_k${k}`);
-      expect(overhang.upper).toBe(1);
-      expect(overhang.entries.map(([col, v]) => [layout.classVariant[Math.floor(col / 3)], v])).toEqual([
-        ['overhang', 1],
-        ['overhang', 1],
-      ]);
+      expect(rowOf(`window_k${k}`)).toEqual({ upper: 100, entries: [['event', 30]] });
+      expect(rowOf(`overhang_k${k}`)).toEqual({
+        upper: 1,
+        entries: [
+          ['overhang', 1],
+          ['overhang', 1],
+        ],
+      });
     }
   });
 });
 
-describe('a problem without an event window builds today’s model', () => {
+describe('a problem without an event window', () => {
   const menu = (): LaunchOption[] => [
     makeOpt(2, 20, [['B', 1]]),
     makeOpt(1, 30, [['B', 2]]),
@@ -148,84 +128,65 @@ describe('a problem without an event window builds today’s model', () => {
   ];
 
   it('writes no window rows', () => {
-    const { milp } = milpOf(problemOf(menu()));
+    const { milp } = matricesOf(problemOf(menu()));
     expect(milp.rowNames.some(name => name.startsWith('window_') || name.startsWith('overhang_'))).toBe(false);
   });
 
-  it('matches, matrix for matrix, the same menu stated as normal variants under a zero or absent window', () => {
-    const today = milpOf(problemOf(menu()));
-    const variants: [LaunchOption[], Partial<PlanProblem>][] = [
-      [menu().map(o => ({ ...o, variant: 'normal' as const })), {}],
+  it('builds the same matrices for a zero window, normal variants, or doubled copies with no window', () => {
+    const plain = matricesOf(problemOf(menu()));
+    const asNormal = () => menu().map(o => ({ ...o, variant: 'normal' as const }));
+    const withCopies = () => [...menu(), ...menu().flatMap(o => [doubled(o, 'event'), doubled(o, 'overhang')])];
+    const restated: [LaunchOption[], Partial<PlanProblem>][] = [
+      [asNormal(), {}],
       [menu(), { eventWindowSeconds: 0 }],
-      [menu().map(o => ({ ...o, variant: 'normal' as const })), { eventWindowSeconds: 0 }],
-      // Doubled copies on the menu, appended, with no window to fly them in: dropped, and nothing else moves.
-      [[...menu(), ...menu().flatMap(o => [doubled(o, 'event'), doubled(o, 'overhang')])], {}],
-      [[...menu(), ...menu().flatMap(o => [doubled(o, 'event'), doubled(o, 'overhang')])], { eventWindowSeconds: 0 }],
+      [asNormal(), { eventWindowSeconds: 0 }],
+      [withCopies(), {}],
+      [withCopies(), { eventWindowSeconds: 0 }],
     ];
-    for (const [options, extra] of variants) {
-      const other = milpOf(problemOf(options, extra));
-      expect(other.milp).toEqual(today.milp);
-      expect(other.scale).toEqual(today.scale);
+    for (const [options, over] of restated) {
+      const other = matricesOf(problemOf(options, over));
+      expect(other.milp).toEqual(plain.milp);
+      expect(other.scale).toEqual(plain.scale);
     }
   });
 
-  it('returns the same plan for a zero window as for an absent one', async () => {
-    const solve = await loadHighs();
+  it('returns the same plan for a zero window as for an absent one', () => {
     const options = [makeOpt(1, 10, [['B', 2]]), makeOpt(2, 20, [['B', 5]])];
-    const absent = solveWith(problemOf(options, { fuelCapacity: 50, timeCapacityPerSlot: 100 }), solve);
-    const zero = solveWith(
-      problemOf(options, { fuelCapacity: 50, timeCapacityPerSlot: 100, eventWindowSeconds: 0 }),
-      solve
-    );
-    expect(zero).toEqual(absent);
+    const absent = problemOf(options, { fuelCapacity: 50, timeCapacityPerSlot: 100 });
+    expect(solveWith({ ...absent, eventWindowSeconds: 0 }, solve)).toEqual(solveWith(absent, solve));
   });
 });
 
 describe('the event window in the MILP', () => {
-  it('flies the normal launch alongside its doubled copies, up to the window', async () => {
+  it('flies the normal launch alongside its doubled copies, up to the window', () => {
     // One 10-second launch, a 10-second window and 100-second slots: per slot, one `event` launch, then the
-    // `overhang` at t = 10, then eight more at 1x. Had the doubled copies pruned the normal one, each slot would
-    // hold two launches.
-    const solve = await loadHighs();
+    // `overhang` at t = 10, then eight more at 1x.
     const options = withDoubles([makeOpt(0, 10, [['B', 1]])], 10);
-    const result = solveWith(
-      problemOf(options, { timeCapacityPerSlot: 100, eventWindowSeconds: 10 }),
-      solve,
-      DEFAULT_TUNING
-    );
+    const result = solveWith(problemOf(options, { timeCapacityPerSlot: 100, eventWindowSeconds: 10 }), solve);
     expect(result.allocation).toEqual([24, 3, 3]);
   });
 
-  it('a window shorter than every launch doubles exactly one launch per slot', async () => {
-    const solve = await loadHighs();
+  it('doubles exactly one launch per slot when the window is shorter than every launch', () => {
     const options = withDoubles([makeOpt(0, 300, [['B', 1]])], 60);
     expect(options.some(o => o.variant === 'event')).toBe(false);
-    const result = solveWith(problemOf(options, { eventWindowSeconds: 60 }), solve, DEFAULT_TUNING);
+    const result = solveWith(problemOf(options, { eventWindowSeconds: 60 }), solve);
     expect(result.allocation).toEqual([6, 3]);
   });
 
-  it('normalizes a negative or non-finite window to none rather than unlimited', () => {
+  it('reads a negative or infinite window as no window', () => {
     expect(normalizeProblem(problemOf([], { eventWindowSeconds: -1 })).eventWindowSeconds).toBe(0);
     expect(normalizeProblem(problemOf([], { eventWindowSeconds: Infinity })).eventWindowSeconds).toBe(0);
     expect('eventWindowSeconds' in normalizeProblem(problemOf([]))).toBe(false);
   });
 });
 
-// Per option, how often the calendar flies it.
-function flown(result: PlanResult): number[] {
-  const out = new Array<number>(result.allocation.length).fill(0);
-  for (const slot of result.calendar!) for (const l of slot) out[l.option]++;
-  return out;
-}
-
-describe('every plan comes with its calendar', () => {
-  it('without a sleep window: each slot back to back from t = 0, accounting for the allocation', async () => {
-    const solve = await loadHighs();
+describe('the calendar of a plan without a sleep window', () => {
+  it('flies the allocation, each slot back to back from t = 0', () => {
     const problem = problemOf([makeOpt(1, 30, [['B', 1]]), makeOpt(2, 70, [['B', 3]])], { timeCapacityPerSlot: 100 });
-    const result = solveWith(problem, solve, DEFAULT_TUNING);
+    const result = solveWith(problem, solve);
     expect(result.calendar).toHaveLength(3);
     expect(result.layoutStats).toBeUndefined();
-    expect(flown(result)).toEqual(result.allocation);
+    expect(flownPerOption(result)).toEqual(result.allocation);
     expect(result.allocation.reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
     for (const slot of result.calendar!) {
       let at = 0;
@@ -238,21 +199,19 @@ describe('every plan comes with its calendar', () => {
     }
   });
 
-  // Review repro: fuel for three 10-hour launches on a 30-hour horizon came back as one slot of three.
-  it('deals the launches out so the busiest slot is as light as it can be', async () => {
-    const solve = await loadHighs();
+  it('spreads the launches so the busiest slot finishes as early as it can', () => {
+    // Fuel for three 10-hour launches. The 30-hour horizon would fit all three in one slot.
     const problem = problemOf([makeOpt(1, 10 * 3600, [['B', 1]])], { timeCapacityPerSlot: 30 * 3600, fuelCapacity: 3 });
-    const result = solveWith(problem, solve, DEFAULT_TUNING);
+    const result = solveWith(problem, solve);
     expect(result.allocation).toEqual([3]);
     expect(result.calendar!.map(slot => slot.map(l => l.launchAt))).toEqual([[0], [0], [0]]);
   });
 
-  it('deals doubled launches with the window rows each slot has to keep', async () => {
-    const solve = await loadHighs();
+  it('spreads doubled launches within what the window allows each slot', () => {
     // Six 1-hour launches against a 2-hour window: two doubled a slot at most (an event and the overhang).
     const options = withDoubles([makeOpt(1, 3600, [['B', 1]])], 7200);
     const problem = problemOf(options, { eventWindowSeconds: 7200, timeCapacityPerSlot: 10 * 3600, fuelCapacity: 6 });
-    const result = solveWith(problem, solve, DEFAULT_TUNING, { report: true });
+    const result = solveWith(problem, solve, undefined, { report: true });
     expect(result.calendar!.map(slot => slot.length)).toEqual([2, 2, 2]);
     for (const slot of result.calendar!) {
       expect(slotFault(slot, { sleepSeconds: 0, horizonSeconds: 10 * 3600 }, 7200)).toBeNull();
@@ -260,53 +219,51 @@ describe('every plan comes with its calendar', () => {
     }
   });
 
-  it('the empty plan has an empty calendar, one slot per slot', async () => {
-    const solve = await loadHighs();
-    const result = solveWith(problemOf([makeOpt(1, 30, [['B', 1]])], { targets: [] }), solve, DEFAULT_TUNING);
+  it('is one empty list per slot for the empty plan', () => {
+    const result = solveWith(problemOf([makeOpt(1, 30, [['B', 1]])], { targets: [] }), solve);
     expect(result.allocation).toEqual([0]);
     expect(result.calendar).toEqual([[], [], []]);
   });
 });
 
 describe('planning through a 2x capacity window', () => {
-  it('flies doubled launches first and inside the window, at most one overhang a slot', async () => {
-    const solve = await loadHighs();
+  it('flies doubled launches first and inside the window, at most one overhang a slot', () => {
     const window = 100;
     const options = withDoubles(
       [makeOpt(1, 30, [['B', 1]]), makeOpt(1, 45, [['B', 2]]), makeOpt(1, 400, [['B', 9]])],
       window
     );
     const problem = problemOf(options, { eventWindowSeconds: window });
-    const result = solveWith(problem, solve, DEFAULT_TUNING);
-    expect(flown(result)).toEqual(result.allocation);
+    const result = solveWith(problem, solve);
+    expect(flownPerOption(result)).toEqual(result.allocation);
     for (const slot of result.calendar!) {
       const variants = slot.map(l => options[l.option].variant);
-      // Event, then overhang, then normal: the window closes at one cut in the list.
+      // Event launches, then the overhang, then the normal ones.
       const rank = { event: 0, overhang: 1, normal: 2 } as const;
-      expect(variants.map(v => rank[v!])).toEqual(variants.map(v => rank[v!]).sort((a, b) => a - b));
+      const ranks = variants.map(v => rank[v!]);
+      expect(ranks).toEqual([...ranks].sort((a, b) => a - b));
       expect(variants.filter(v => v === 'overhang').length).toBeLessThanOrEqual(1);
       for (const l of slot) {
         expect(l.doubled).toBe(options[l.option].variant !== 'normal');
         if (l.doubled) expect(l.launchAt).toBeLessThanOrEqual(window);
       }
       expect(slotFault(slot, { sleepSeconds: 0, horizonSeconds: 1000 }, window)).toBeNull();
-      // Doubling costs nothing, so every slot fills its window: doubled exactly when it goes up inside it, and the
-      // slot's last doubled launch still in the air when the window closes.
+      // Doubling costs nothing, so every launch inside the window is doubled, and the slot's last doubled launch is
+      // still in the air when the window closes.
       for (const l of slot) expect(l.doubled).toBe(l.launchAt <= window);
       const lastDoubled = slot.filter(l => l.doubled).at(-1)!;
       expect(lastDoubled.launchAt + lastDoubled.wakingSeconds).toBeGreaterThanOrEqual(window);
     }
   });
 
-  it('is never worse off for a longer window', async () => {
-    const solve = await loadHighs();
+  it('never plans worse for a longer window', () => {
     const menu = [makeOpt(1, 30, [['B', 1]]), makeOpt(3, 200, [['B', 8]])];
     let previous = -1;
     for (const window of [0, 20, 30, 100, 400, 2000]) {
       const result = solveWith(
         problemOf(withDoubles(menu, window), { eventWindowSeconds: window, fuelCapacity: 40 }),
         solve,
-        DEFAULT_TUNING,
+        undefined,
         { report: true }
       );
       const joint = result.reported!.jointProbability;
@@ -333,14 +290,14 @@ describe('the verifier holds doubled launches to the window', () => {
   it('rejects a 1x launch inside the window that the menu could have doubled there, and nothing else', () => {
     const copies = { eventCopy: true, overhangCopy: true };
     const plain = (launchAt: number) => ({ ...launch(launchAt, false), ...copies });
-    // Event at 0, then a 1x launch at 50 that is the last inside a window of 60: it could have been the overhang.
+    // The 1x launch at 50 is the last one inside a window of 60, so it could have been the overhang.
     expect(slotFault([launch(0, true), plain(50)], day, 60)).toMatch(/at 1x inside the 2x window/);
-    // A 1x launch first, a doubled overhang after it: it could have been an event launch.
+    // With a doubled launch after it, a 1x launch could have been an event launch.
     expect(slotFault([plain(0), launch(50, true)], day, 60)).toMatch(/at 1x inside the 2x window/);
-    // Held to its own copy for its place: an event copy alone does not make the last launch inside a fault.
+    // Only the copy for its position counts: the overhang copy for the last launch inside, the event copy before it.
     expect(slotFault([launch(0, true), { ...plain(50), overhangCopy: false }], day, 60)).toBeNull();
     expect(slotFault([{ ...plain(0), eventCopy: false }, launch(50, true)], day, 60)).toBeNull();
-    // At the window's very end, or past it, a 1x launch is not held to it; with no copy on the menu, never.
+    // A 1x launch is allowed from the instant the window closes, and anywhere when the menu has no doubled copy of it.
     expect(slotFault([launch(0, true), plain(60)], day, 60)).toBeNull();
     expect(slotFault([launch(0, false), launch(50, false)], day, 60)).toBeNull();
   });
@@ -361,19 +318,22 @@ describe('the verifier holds doubled launches to the window', () => {
     });
   });
 
-  it('the solver refuses a window plan whose calendar breaks it, whoever produced it', async () => {
-    const solve = await loadHighs();
+  it('is what `assertVerified` rejects a calendar by', () => {
     const options = withDoubles([makeOpt(1, 30, [['B', 1]])], 60);
     const problem = problemOf(options, { eventWindowSeconds: 60, timeCapacityPerSlot: 300 });
-    const result = solveWith(problem, solve, DEFAULT_TUNING);
+    const result = solveWith(problem, solve);
     const model = buildModel(problem);
     expect(() => assertVerified(problem, model, result.allocation, result.calendar!)).not.toThrow();
-    // The same launches, the normal ones first: every doubled launch now goes up after the window, and a 1x launch
-    // goes up inside it. The first fault in the slot is the 1x launch at t = 0.
+    // The same launches with the normal ones first, so a 1x launch goes up at t = 0 and every doubled one after the
+    // window. The verifier reports the first fault in the slot, which is the 1x launch.
     const late = result.calendar!.map(slot => {
       const reordered = [...slot.filter(l => !l.doubled), ...slot.filter(l => l.doubled)];
-      let at = 0;
-      return reordered.map(l => ({ ...l, launchAt: (at += l.wakingSeconds) - l.wakingSeconds }));
+      let end = 0;
+      return reordered.map(l => {
+        const launchAt = end;
+        end += l.wakingSeconds;
+        return { ...l, launchAt };
+      });
     });
     expect(() => assertVerified(problem, model, result.allocation, late)).toThrow(/at 1x inside the 2x window/);
     const relabelled = result.calendar!.map(slot => slot.map(l => ({ ...l, doubled: false })));

@@ -1,6 +1,5 @@
-// What the type checker sees in place of the loot dataset, by way of the `#loot-dataset` entry in lib's
-// package.json. The dataset is 84MB of JSON: imported by path, the checker parses all of it to infer a type
-// that `loot-json.ts` then casts away, which is slow in the artifact explorer and runs the ascension
-// planner's larger program out of memory. Bundlers take the entry's `default` and load the JSON itself.
+// What the type checker sees in place of the loot dataset, through the `#loot-dataset` entry in lib's package.json.
+// Bundlers take that entry's `default` and load the JSON. Imported by path, the 84MB file would be parsed for a type
+// `loot-json.ts` casts away, which runs the ascension planner's type check out of memory.
 declare const data: unknown;
 export default data;

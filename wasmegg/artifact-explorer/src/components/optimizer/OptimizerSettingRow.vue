@@ -30,7 +30,7 @@
         :min="min"
         :max="max"
         :model-value="manualValue"
-        @update:model-value="$emit('update:manual', $event)"
+        @update:model-value="$emit('update:manualValue', $event)"
       >
         <div class="flex items-center gap-2">
           <div class="w-20">
@@ -86,7 +86,7 @@ export default defineComponent({
     hasSave: { type: Boolean, required: true },
     overridden: { type: Boolean, default: false },
     saveValue: { type: Number as PropType<number | null>, default: null },
-    // Per-target values, shown as a list instead of the single saveValue.
+    // One value per target, listed in place of `saveValue`.
     saveEntries: {
       type: Array as PropType<{ id: string; label: string; value: number }[]>,
       default: () => [],
@@ -96,21 +96,17 @@ export default defineComponent({
     max: { type: Number as PropType<number | undefined>, default: undefined },
     maxLabel: { type: String, default: '' },
     capacity: { type: String, default: '' },
-    // Shown only while the value is editable, and only when the input isn't currently invalid.
+    // Shown while the value is editable and valid.
     hint: { type: String, default: '' },
   },
   emits: {
     'update:overridden': (_b: boolean) => true,
-    'update:manual': (_n: number) => true,
+    'update:manualValue': (_n: number) => true,
   },
   setup(props) {
     const { hasSave, overridden, saveEntries, min, max } = toRefs(props);
-    // No save data → edit inline; save data + override on → edit inline.
     const editable = computed(() => !hasSave.value || overridden.value);
     const perTargetSave = computed(() => hasSave.value && saveEntries.value.length > 0);
-    // Text and colour are one decision, so they are made once: branching twice on the same pair is
-    // how a fourth state ends up labelled one way and coloured another. Words match the ones used
-    // in the gem-cost mode selector ('Override') so the same source never reads two ways.
     const badge = computed(() => {
       if (!hasSave.value) return { text: 'Manual', class: 'bg-gray-100 text-gray-500' };
       if (overridden.value) return { text: 'Override', class: 'bg-amber-100 text-amber-700' };

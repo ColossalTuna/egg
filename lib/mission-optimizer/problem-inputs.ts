@@ -1,18 +1,14 @@
 // Recipe DAG construction and launch option enumeration for the optimizer.
 
 import { missions } from './missions';
-import {
-  ei,
-  getArtifactTierPropsFromId,
-  getArtifactName,
-  getMissionTypeFromId,
-  ShipsConfig,
-  type MissionType,
-} from '../index';
+import { ei, getArtifactTierPropsFromId, getArtifactName, ShipsConfig, type MissionType } from '../index';
 
 import type { DAGChildRef, DAGNode, LaunchOption, RecipeDAG } from './types';
 import { getMissionLootData, MIN_LEGENDARY_OBSERVATIONS } from './loot';
 import { Ingredient } from '../artifacts/data-json';
+
+// A target with fewer launches than this behind its recorded drops has too little data to plan on.
+const MIN_RECORDED_LAUNCHES = 20;
 
 const sum = (counts: number[]): number => counts.reduce((total, count) => total + count);
 
@@ -32,7 +28,7 @@ export function generateRecipeDag(id: string, recipeDag: RecipeDAG) {
         qty: ingredient.count,
       })
     ),
-    legendaryCraftProbability: 0, // buildRecipeDag fills this in for the root
+    legendaryCraftProbability: 0, // `buildRecipeDag` sets this on the targets.
   };
 
   recipeDag.set(id, dagNode);
@@ -42,8 +38,8 @@ export function generateRecipeDag(id: string, recipeDag: RecipeDAG) {
   }
 }
 
-// Every visible ship crossed with its applicable mission targets, costed per single ship.
-// `launchPeriodSeconds` floors each mission's effective duration, penalising short missions without banning them.
+// The launch menu: each mission of each visible ship at each useful target, costed per ship. A mission counts as at
+// least `launchPeriodSeconds` long.
 export function enumerateLaunchOptions(
   playerConfig: ShipsConfig,
   dag: RecipeDAG,
@@ -51,7 +47,7 @@ export function enumerateLaunchOptions(
 ): LaunchOption[] {
   const options: LaunchOption[] = [];
 
-  // Targeting boosts a whole family, so family is the right granularity here.
+  // Targeting a mission boosts a whole artifact family.
   const dagAfxIds = new Set<ei.ArtifactSpec.Name>();
   for (const nodeId of dag.keys()) {
     dagAfxIds.add(getArtifactTierPropsFromId(nodeId).afx_id);
@@ -62,16 +58,13 @@ export function enumerateLaunchOptions(
 
     const missionData = getMissionLootData(mission.missionTypeId);
     const levelLootData = missionData.levels[playerConfig.shipLevels[mission.shipType]];
-    const missionType = getMissionTypeFromId(missionData.missionId);
-    const missionCapacity = missionType.boostedCapacity(playerConfig);
-    const maxMissionCapacity = missionType.maxBoostedCapacity();
+    const missionCapacity = mission.boostedCapacity(playerConfig);
 
     const applicableTargets = mission.isFTL
       ? levelLootData.targets
       : levelLootData.targets.filter(target => target.targetAfxId === ei.ArtifactSpec.Name.UNKNOWN);
 
-    // Targets outside the DAG are interchangeable, so keep one representative:
-    // the one with the most recorded drops.
+    // Targets outside the recipe are interchangeable, so only the one with the most recorded drops is kept.
     let bestNonDagTarget: (typeof applicableTargets)[number] | undefined;
     for (const target of applicableTargets) {
       if (target.targetAfxId === ei.ArtifactSpec.Name.UNKNOWN) continue;
@@ -82,17 +75,16 @@ export function enumerateLaunchOptions(
     }
 
     for (const target of applicableTargets) {
-      // A target with no drops recorded has no rates to speak of: every figure below would be 0 / 0.
+      // Without recorded drops every rate below would be 0 / 0.
       if (!(target.totalDrops > 0)) continue;
-      const minTotalLaunches = target.totalDrops / maxMissionCapacity;
 
-      // missionDataNotEnough is too conservative here: it divides by the base
-      // launch capacity, overestimating the expected launch count.
-      if (minTotalLaunches < 20 && !playerConfig.showNodata) continue;
+      // Divided by the most a launch can bring home, so this is the fewest launches the drops can have come from.
+      // `missionDataNotEnough` divides by the base capacity, which overestimates them.
+      const fewestLaunches = target.totalDrops / mission.maxBoostedCapacity();
+      if (fewestLaunches < MIN_RECORDED_LAUNCHES && !playerConfig.showNodata) continue;
 
-      if (target.targetAfxId !== ei.ArtifactSpec.Name.UNKNOWN && !dagAfxIds.has(target.targetAfxId)) {
-        if (target !== bestNonDagTarget) continue;
-      }
+      const outsideDag = target.targetAfxId !== ei.ArtifactSpec.Name.UNKNOWN && !dagAfxIds.has(target.targetAfxId);
+      if (outsideDag && target !== bestNonDagTarget) continue;
 
       const option = makeLaunchOption(mission, target.targetAfxId, playerConfig, launchPeriodSeconds);
       for (const item of target.items) {
@@ -100,9 +92,6 @@ export function enumerateLaunchOptions(
         option.supplyVector.set(item.itemId, expectedDropsPerShip);
 
         if (dag.has(item.itemId)) {
-          // Zero out legendary counts below the observation minimum — a single
-          // legendary across tens of thousands of drops gives a misleadingly
-          // precise rate.
           const observed = item.counts[3];
           const legendaryCount = observed >= MIN_LEGENDARY_OBSERVATIONS || playerConfig.showNodata ? observed : 0;
           const legendaryRate = (legendaryCount / target.totalDrops) * missionCapacity;
@@ -123,27 +112,22 @@ function makeLaunchOption(
   mission: MissionType,
   target: ei.ArtifactSpec.Name,
   playerConfig: ShipsConfig,
-  launchPeriodSeconds = 0
+  launchPeriodSeconds: number
 ): LaunchOption {
-  const id = `${mission.missionTypeId}::${target}`;
-  const fuelUse = mission.virtueFuels;
-
-  // Humility fuel is free on the Path of Virtue, so it is stripped from every mission's cost here
-  // rather than budgeted like the other four eggs. This is the one place that stripping happens, and
-  // everything downstream relies on Humility never appearing in a LaunchOption's fuel fields.
-  const nonHumilityFuelUse = fuelUse.filter(x => x.egg !== ei.Egg.HUMILITY);
-
+  // Humility fuel is free on the Path of Virtue. It is stripped only here, and everything downstream relies on it never
+  // appearing in a `LaunchOption`.
+  const fuels = mission.virtueFuels.filter(fuel => fuel.egg !== ei.Egg.HUMILITY);
   const rawTime = mission.boostedDurationSeconds(playerConfig);
 
   return {
-    id,
+    id: `${mission.missionTypeId}::${target}`,
     ship: mission,
     target: getArtifactName(target),
     targetAfxId: target,
-    actualFuel: nonHumilityFuelUse.reduce((agg, current) => agg + current.amount, 0),
+    actualFuel: fuels.reduce((total, fuel) => total + fuel.amount, 0),
     actualTime: Math.max(rawTime, launchPeriodSeconds),
     rawTime,
-    fuelByEgg: nonHumilityFuelUse.reduce((agg, current) => agg.set(current.egg, current.amount), new Map()),
+    fuelByEgg: new Map(fuels.map(fuel => [fuel.egg, fuel.amount])),
     cost: mission.virtueGemCost,
     supplyVector: new Map(),
     yieldVector: new Map(),

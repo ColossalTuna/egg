@@ -1,12 +1,10 @@
-// The arena's 2x mission capacity event: every mission that launches inside a window starting at the plan's
-// t = 0 brings home twice its drops, whenever it lands. Owned by the harness and never shared with
-// `lib/mission-optimizer`, for the reason the sleep model is not: a variant rule used by both the planner and its
-// judge would agree with itself no matter what it computed. Imports nothing. See ARENA.md, "The 2x capacity
-// window".
+// The arena's own model of the 2x mission capacity event: a mission launched inside a window starting at the plan's
+// t = 0 brings home twice its drops. Imports nothing, so that a wrong rule in `lib/mission-optimizer` cannot be wrong
+// here too. See ARENA.md, "The 2x capacity window".
 
 export type ArenaCapacityVariant = 'normal' | 'event' | 'overhang';
 
-// The fields a variant is built from. Generic so this file needs no import, not even a type one.
+// The fields a variant is built from.
 export interface CapacityVariantSource {
   id: string;
   actualTime: number;
@@ -23,11 +21,10 @@ function times2(vector: Map<string, number>): Map<string, number> {
 }
 
 // Splits every option by the capacity it can fly at, with `w` seconds of window left:
-// - `normal`: as given, 1x, same `id`;
-// - `event`: 2x every drop vector, id suffixed `::event`, only when `actualTime <= w`;
-// - `overhang`: 2x every drop vector, id suffixed `::overhang`, always.
-// Everything else (fuel, seconds, nights, cost) is the option's own. `w <= 0` returns `options` itself,
-// untouched: no variant, no `variant` field, today's menu exactly.
+// - `normal`: as given, same `id`;
+// - `event`: every drop vector doubled, id suffixed `::event`, only when `actualTime <= w`;
+// - `overhang`: every drop vector doubled, id suffixed `::overhang`, always.
+// Without a window (`w <= 0`) it returns `options` itself.
 export function capacityVariants<T extends CapacityVariantSource>(options: readonly T[], w: number): readonly T[] {
   if (!(w > 0)) return options;
   const out: T[] = [];
@@ -44,7 +41,6 @@ export function capacityVariants<T extends CapacityVariantSource>(options: reado
   return out;
 }
 
-// Whether a launch of this option flies at 2x.
 export function isDoubled(option: { variant?: string }): boolean {
   return option.variant === 'event' || option.variant === 'overhang';
 }

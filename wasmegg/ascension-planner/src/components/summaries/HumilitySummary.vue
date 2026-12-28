@@ -11,11 +11,19 @@
           </svg>
         </div>
         <span class="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">Humility Summary</span>
-        <div v-if="activeArtifactSet === 'earnings'" class="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200/50">
-          <span class="text-[9px] font-black font-mono-premium text-slate-700">{{ formatNumber(hourlyOfflineEarnings, 3) }}</span>
+        <div
+          v-if="activeArtifactSet === 'earnings'"
+          class="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200/50"
+        >
+          <span class="text-[9px] font-black font-mono-premium text-slate-700">{{
+            formatNumber(hourlyOfflineEarnings, 3)
+          }}</span>
           <span class="text-[8px] font-black uppercase tracking-widest text-slate-400">/hr</span>
         </div>
-        <div v-else-if="activeArtifactSet === 'elr'" class="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200/50">
+        <div
+          v-else-if="activeArtifactSet === 'elr'"
+          class="flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 border border-slate-200/50"
+        >
           <span class="text-[9px] font-black font-mono-premium text-slate-700">{{ formatNumber(hourlyELR, 3) }}</span>
           <span class="text-[8px] font-black uppercase tracking-widest text-slate-400">/hr</span>
         </div>
@@ -36,9 +44,7 @@
         :class="compact ? 'gap-x-3 gap-y-1' : 'gap-x-6 gap-y-2'"
       >
         <div v-if="shipsSent > 0" class="flex flex-col items-end">
-          <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest leading-none mb-1"
-            >Mission(s)</span
-          >
+          <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest leading-none mb-1">Missions</span>
           <div class="flex items-center gap-1.5">
             <span class="text-sm font-mono-premium font-black text-slate-900">{{ shipsSent }}</span>
           </div>
@@ -83,35 +89,21 @@ const activeArtifactSet = computed(() => finalState.value.activeArtifactSet);
 const hourlyOfflineEarnings = computed(() => finalState.value.offlineEarnings * 3600);
 const hourlyELR = computed(() => finalState.value.elr * 3600);
 
-/**
- * Calculate total missions launched in this period.
- */
 const shipsSent = computed(() => {
   return props.actions
     .filter(a => a.type === 'launch_missions')
     .reduce((sum, a) => sum + (a.payload as LaunchMissionsPayload).totalMissions, 0);
 });
 
-/**
- * Calculate total mission time planned/waited for during this period.
- * This includes time spent launching missions.
- */
+// Launches, and waits for missions to return.
 const totalMissionTimeSeconds = computed(() => {
   return props.actions
     .filter(a => a.type === 'launch_missions' || a.type === 'wait_for_missions')
     .reduce((sum, a) => sum + a.totalTimeSeconds, 0);
 });
 
-/**
- * Format the mission time.
- */
-const formattedMissionTime = computed(() => {
-  return formatDuration(totalMissionTimeSeconds.value);
-});
+const formattedMissionTime = computed(() => formatDuration(totalMissionTimeSeconds.value));
 
-/**
- * Calculate total TE gained from wait_for_te actions in this period.
- */
 const teGained = computed(() => {
   return props.actions
     .filter(a => a.type === 'wait_for_te')

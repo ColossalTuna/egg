@@ -1,6 +1,6 @@
 <template>
   <TransitionRoot as="template" :show="configModalOpen">
-    <Dialog as="div" class="fixed z-10 inset-0 overflow-y-auto" @close="closeConfigModal">
+    <Dialog as="div" class="fixed z-10 inset-0 overflow-y-auto" @close="configModalOpen = false">
       <div class="min-h-screen text-center px-4">
         <TransitionChild
           as="template"
@@ -33,7 +33,11 @@
             </DialogTitle>
 
             <button class="absolute -top-3 right-0 inline-flex rounded-md p-2 focus:outline-none">
-              <XIcon class="h-4 w-4 text-gray-500 hover:text-gray-600" aria-hidden="true" @click="closeConfigModal" />
+              <XIcon
+                class="h-4 w-4 text-gray-500 hover:text-gray-600"
+                aria-hidden="true"
+                @click="configModalOpen = false"
+              />
             </button>
 
             <div>
@@ -44,13 +48,12 @@
               <div class="relative flex items-center w-20 mt-2">
                 <base-integer-input
                   id="epic_research_ftl"
+                  v-model="config.epicResearchFTLLevel"
                   base-class="block w-full w-number-input sm:text-sm rounded-md focus:outline-none focus:ring-blue-500 focus:border-blue-500 pl-2.5 py-1 border-gray-300"
                   :min="0"
-                  :max="60"
-                  :model-value="config.epicResearchFTLLevel"
-                  @update:model-value="setEpicResearchFTLLevel"
+                  :max="MAX_FTL_LEVEL"
                 />
-                <div class="absolute inset-y-0 right-0 pr-2.5 sm:text-sm flex items-center">/ 60</div>
+                <div class="absolute inset-y-0 right-0 pr-2.5 sm:text-sm flex items-center">/ {{ MAX_FTL_LEVEL }}</div>
               </div>
             </div>
 
@@ -62,13 +65,14 @@
               <div class="relative flex items-center w-20 mt-2">
                 <base-integer-input
                   id="epic_research_zerog"
+                  v-model="config.epicResearchZerogLevel"
                   base-class="block w-full w-number-input sm:text-sm rounded-md focus:outline-none focus:ring-blue-500 focus:border-blue-500 pl-2.5 py-1 border-gray-300"
                   :min="0"
-                  :max="10"
-                  :model-value="config.epicResearchZerogLevel"
-                  @update:model-value="setEpicResearchZerogLevel"
+                  :max="MAX_ZEROG_LEVEL"
                 />
-                <div class="absolute inset-y-0 right-0 pr-2.5 sm:text-sm flex items-center">/ 10</div>
+                <div class="absolute inset-y-0 right-0 pr-2.5 sm:text-sm flex items-center">
+                  / {{ MAX_ZEROG_LEVEL }}
+                </div>
               </div>
             </div>
 
@@ -90,7 +94,7 @@
                     <svg
                       viewBox="0 0 512 512"
                       class="h-3 w-3 text-gray-400 relative top-px mr-0.5 select-none cursor-pointer"
-                      @click="setShipLevel(ship, 0)"
+                      @click="config.shipLevels[ship] = 0"
                     >
                       <path
                         fill="currentColor"
@@ -103,7 +107,7 @@
                       :key="i"
                       viewBox="0 0 576 512"
                       class="h-3.5 w-3.5 text-yellow-400 select-none cursor-pointer"
-                      @click="setShipLevel(ship, i)"
+                      @click="config.shipLevels[ship] = i"
                     >
                       <path
                         v-if="i <= config.shipLevels[ship]"
@@ -129,13 +133,10 @@
                   class="focus:ring-green-500 h-3.5 w-3.5 text-green-600 border-gray-300 rounded"
                   @change="toggleAllShips"
                 />
-                <label for="ship_visibility_all" class="text-sm text-gray-600 cursor-pointer">
-                  Show/Hide All Ships
-                </label>
+                <label for="ship_visibility_all" class="text-sm text-gray-600 cursor-pointer"> Toggle all ships </label>
               </div>
             </div>
             <div>
-              <!-- Display targets with insufficient data -->
               <div class="flex items-center space-x-0.5">
                 <input
                   :id="`show_nodata`"
@@ -144,7 +145,7 @@
                   type="checkbox"
                   class="focus:ring-green-500 h-4 w-4 text-green-600 border-gray-300 rounded"
                 />&nbsp;
-                <label class="text-sm text-gray-600"> Show Targets with No data </label>
+                <label class="text-sm text-gray-600"> Show targets with insufficient data </label>
               </div>
             </div>
             <!-- Target Selection for Artifact Page -->
@@ -198,15 +199,8 @@ import {
   spaceshipName,
   noFragTargets as targets,
 } from 'lib';
-import {
-  closeConfigModal,
-  config,
-  configModalOpen,
-  setEpicResearchFTLLevel,
-  setEpicResearchZerogLevel,
-  setShipLevel,
-  setShipVisibility,
-} from '@/store';
+import { MAX_FTL_LEVEL, MAX_ZEROG_LEVEL } from 'lib/mission-optimizer/missions';
+import { config, configModalOpen } from '@/store';
 
 export default defineComponent({
   components: {
@@ -225,13 +219,12 @@ export default defineComponent({
     const toggleAllShips = () => {
       const newValue = !allShipsVisible.value;
       spaceshipList.forEach(ship => {
-        setShipVisibility(ship, newValue);
+        config.value.shipVisibility[ship] = newValue;
       });
     };
 
     return {
       configModalOpen,
-      closeConfigModal,
       config,
       ei,
       id2url,
@@ -241,10 +234,8 @@ export default defineComponent({
       spaceshipName,
       shipMaxLevel,
       spaceshipIconPath,
-      setEpicResearchFTLLevel,
-      setEpicResearchZerogLevel,
-      setShipLevel,
-      setShipVisibility,
+      MAX_FTL_LEVEL,
+      MAX_ZEROG_LEVEL,
       targets,
       allShipsVisible,
       someShipsVisible,

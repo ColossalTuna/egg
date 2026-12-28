@@ -1,5 +1,4 @@
-// Flat display helpers derived from an OptimizerSolution; the recipe-tree
-// builders live in optimizer-tree.ts.
+// Flat display helpers derived from an OptimizerSolution. The recipe-tree builders are in optimizer-tree.ts.
 
 import type { ei, MissionType } from '../index';
 import { formatProbability } from '../index';
@@ -14,9 +13,7 @@ import type {
   TargetProbability,
 } from './types';
 
-// Below 0.01% lib's formatProbability switches to "1.5×10⁻⁶%", which a player can't act on. Pair
-// it with the reading they'd actually use — the same number as odds — rather than ask lib (shared
-// with other pages) to grow a second notation for one caller.
+// Below 0.01% lib's `formatProbability` prints scientific notation ("1.5×10⁻⁶%"), so the odds are added.
 export function formatProbabilityForDisplay(p: number): string {
   const text = formatProbability(p);
   if (!Number.isFinite(p) || p <= 0 || p >= 0.0001) return text;
@@ -28,65 +25,54 @@ export interface MissionLegendaryRow {
   targetAfxId: ei.ArtifactSpec.Name;
   numShipsLaunched: number;
   legendaryDrops: number;
-  // Flown at 2x capacity, so each launch brings home twice what the same mission does otherwise.
+  // Flown at 2x capacity.
   doubled: boolean;
 }
 
-// One target's worth of presentation data, resolved against that target's own
-// nodeId rather than the plan's primary target.
 export interface TargetView {
   nodeId: string;
   name: string;
   iconUrl: string;
   perTarget: TargetProbability;
-  pCraft: number;
-  lambda: number;
+  pCraft: number; // legendary chance of one craft
+  lambda: number; // expected legendary drops
   craftChainTree: RecipeTreeNode<CraftChainMetrics> | null;
   missionLegendarySources: MissionLegendaryRow[];
   dropDataIsSparse: boolean;
 }
 
-// Whether a `choiceHistory` entry flies at 2x capacity. `event` and `overhang` exist only to make "launched
-// inside the window" linear for the solver (`types.ts`); the player flies both the same way, so every view
-// folds them into one.
+// Whether a `choiceHistory` entry flies at 2x capacity. Only the solver tells `event` and `overhang` apart
+// (`CapacityVariant`), so every view folds them into one.
 export function isDoubled(choice: { variant?: CapacityVariant }): boolean {
   return choice.variant === 'event' || choice.variant === 'overhang';
 }
 
-// What the player can tell two launches apart by: the mission, its target, whether it flies at 2x and, where a
-// view keeps them apart, whether it is in the air at bedtime (undefined where it does not). Whether, not how many
-// nights: the views mark a launch with one dot, green awake and indigo overnight, so a one-night and a two-night
-// launch of a mission read alike and are one line.
+// What the player can tell two launches apart by: the mission, its target, its capacity and, unless `overnight` is
+// undefined, whether it is in the air at bedtime. The views show that as one colored dot and not a number of nights, so
+// a one-night and a two-night launch of a mission share a line.
 function lineKey(choice: LaunchSolution, overnight: boolean | undefined): string {
   const key = `${choice.ship.shipType}|${choice.ship.durationType}|${choice.targetAfxId}|${isDoubled(choice)}`;
   return overnight === undefined ? key : `${key}|${overnight}`;
 }
 
-// The nights a slot launch is in the air for, as the calendar flies it (`SlotLaunch.nights`). A solution from
-// before that field was carried falls back on the variant's own count.
+// `SlotLaunch.nights`, or the solver's own count for the launch when the solution carries none.
 const flownNights = (solution: OptimizerSolution, launch: SlotLaunch): number =>
   launch.nights ?? solution.choiceHistory[launch.choice].nights ?? 0;
 
-// One line of a launch list: a mission, how many of it, and the two things that change how it is flown.
 export interface LaunchLine {
   ship: MissionType;
   targetAfxId: ei.ArtifactSpec.Name;
   numShipsLaunched: number;
-  // Whether each launch is in the air when the player goes to sleep, as the calendar flies it; false is a launch
-  // that is back before bed, as is every launch of a plan made around the clock. Absent on a line totalled across
-  // both.
+  // Whether these launches are in the air when the player goes to sleep. Always false on a plan made around the clock.
+  // Absent on a line that totals both kinds.
   overnight?: boolean;
   doubled: boolean;
 }
 
-// The plan's launches totalled over the three slots, one line per mission, target and capacity: `choiceHistory`
-// can name one mission several times, as a doubled launch's `event` and `overhang` variants or from more than one
-// option, and the player cannot tell those apart. `byOvernight` also keeps a mission's launches apart by whether
-// they are in the air at bedtime, as the card's two lists do, counting each launch where the calendar flies it, so
-// the totals say what the timeline shows; how many nights a launch is in the air for is not a line of its own. What
-// the ascension planner stages totals across both, because it flies them alike. Sorted awake before
-// overnight, then doubled (2x) before 1x, then by ship, duration and target, so a list is a function of the plan
-// rather than of the order the solver emitted its choices in.
+// The plan's launches totaled over the slots, one line per mission, target and capacity. `choiceHistory` can name one
+// mission several times, for example as `event` and as `overhang`. `byOvernight` also splits a mission by whether its
+// launches are in the air at bedtime; the ascension planner stages both kinds alike and turns it off. Sorted awake
+// before overnight, then doubled before 1x, then by ship, duration and target.
 export function launchTotals(solution: OptimizerSolution, { byOvernight = true } = {}): LaunchLine[] {
   const lines = new Map<string, LaunchLine>();
   const add = (choice: LaunchSolution, count: number, overnight: boolean | undefined) => {
@@ -102,8 +88,8 @@ export function launchTotals(solution: OptimizerSolution, { byOvernight = true }
         doubled: isDoubled(choice),
       });
   };
-  // A sleep-aware plan's nights are the calendar's, launch by launch; the calendar flies every launch of the plan
-  // exactly once (the solver's verifier holds it to the allocation).
+  // On a sleep-aware plan the launches are counted off the calendar, so the totals agree with the timeline. The
+  // calendar has every launch of the plan exactly once.
   if (byOvernight && (solution.sleepSeconds ?? 0) > 0 && solution.slots) {
     for (const slot of solution.slots)
       for (const launch of slot.launches)
@@ -124,9 +110,10 @@ export function launchTotals(solution: OptimizerSolution, { byOvernight = true }
   );
 }
 
-// One row per mission, target and capacity. Where a legendary comes from does not depend on when the ship left,
-// so a mission's daytime and overnight launches are one source; whether it flew doubled changes what it brings
-// home, so a mission flown at both capacities is two.
+// Launches bringing home fewer legendaries than this in all are left out of the sources.
+const MIN_LISTED_LEGENDARY_DROPS = 0.0001;
+
+// Where the legendaries of `rootId` come from, one row per mission, target and capacity.
 export function computeMissionLegendaryRows(solution: OptimizerSolution, rootId: string): MissionLegendaryRow[] {
   const rows = new Map<string, MissionLegendaryRow>();
   for (const choice of solution.choiceHistory) {
@@ -146,28 +133,26 @@ export function computeMissionLegendaryRows(solution: OptimizerSolution, rootId:
       });
     }
   }
-  return [...rows.values()].filter(row => row.legendaryDrops > 0.0001);
+  return [...rows.values()].filter(row => row.legendaryDrops > MIN_LISTED_LEGENDARY_DROPS);
 }
 
 // ---------------------------------------------------------------------------
 // The per-slot timeline
 // ---------------------------------------------------------------------------
 
-// A run of launches the player cannot tell apart, flown back to back: `count` of `choice`'s mission (the first
-// entry of the run, where two entries fly the same one), the first going up at `launchAt`, in seconds from the
-// start of the plan.
+// A run of consecutive launches the player cannot tell apart. `choice` is the first one's entry, and `launchAt` its
+// launch time in seconds from the start of the plan.
 export interface TimelineLaunchRow {
   kind: 'launch';
   choice: LaunchSolution;
   count: number;
   launchAt: number;
   doubled: boolean;
-  // Whether each launch of the run is in the air when the player goes to sleep, as the calendar flies it. A run
-  // is all one or all the other, though its launches may be in the air for different numbers of nights.
+  // Whether these launches are in the air when the player goes to sleep.
   overnight: boolean;
 }
 
-// Where the 2x capacity event ends: everything above it goes up inside the window, nothing below it does.
+// Where the 2x capacity event ends. Every row above it goes up inside the window, and no row below it does.
 export interface TimelineWindowEndRow {
   kind: 'window-end';
   at: number;
@@ -186,31 +171,27 @@ export interface PlanTimeline {
   slots: SlotTimeline[];
 }
 
-// The plan's slots as the player flies them, read off the calendar the solver verified: every launch of every day,
-// in order, one row per run of identical consecutive launches, and a divider where the 2x capacity event ends.
-// Nothing is folded and days get no headings; the T+ times alone say where one day ends and the next begins. On a
-// sleep-aware plan a run stops at the end of a day, so a row never spans a night. Every launch is counted exactly
-// once: for each line of `launchTotals`, the rows flying its mission, overnight mark and capacity have `count`
-// summing to its `numShipsLaunched`.
+// The plan's slots as the player flies them: every launch in order, one row per run, and a divider where the 2x
+// capacity event ends. On a sleep-aware plan a run stops at the end of a day, so no row spans a night. The rows count
+// every launch once and agree with `launchTotals`.
 export function planTimeline(solution: OptimizerSolution): PlanTimeline {
   const byDay = (solution.sleepSeconds ?? 0) > 0;
   const window = solution.eventWindowSeconds ?? 0;
   return { slots: (solution.slots ?? []).map(slot => slotTimeline(solution, slot, byDay, window)) };
 }
 
-// A launch time on the player's regular day: seconds since the wake-up the plan starts `wakeOffsetSeconds` after, so
-// a plan's days break at its wake-ups (`solver/SPEC.md` section 17). The plan's own time when it starts at wake-up.
+// A launch time as seconds since the player's last wake-up before the plan, so that days break at wake-ups
+// (`solver/SPEC.md` section 17).
 export const sinceWake = (solution: OptimizerSolution, launchAt: number) =>
   launchAt + (solution.wakeOffsetSeconds ?? 0);
 
 function slotTimeline(solution: OptimizerSolution, slot: SlotSummary, byDay: boolean, window: number): SlotTimeline {
   const rows: TimelineRow[] = [];
   const windowEnd: TimelineWindowEndRow = { kind: 'window-end', at: window };
-  // The window opens with the plan, so a slot starts inside it. The divider goes before the first launch that
-  // leaves after it closes, which may be the first of the next day, or under the slot's last launch when none does.
+  // The window opens with the plan. The divider goes before the first launch after it closes, or under the slot's last
+  // launch when there is none.
   let windowOpen = window > 0;
-  // The run the next launch may join: the row it is building, and the day (0 around the clock) and the line it
-  // is of. A divider ends it, so a run never straddles the window's end.
+  // The run the next launch may join. The day is 0 throughout on a plan made around the clock.
   let run: { row: TimelineLaunchRow; key: string; day: number } | null = null;
   for (const launch of slot.launches) {
     if (windowOpen && launch.launchAt > window) {

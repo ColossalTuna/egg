@@ -1,32 +1,27 @@
-// The per-target objective g(s) = log(1 - e^-s), its derivative, and the line search Frank-Wolfe runs on
-// it. A leaf module: the judge maximizes this over the craft polytope (`solver/evaluator.ts`) and the
-// MILP writer linearizes it (`solver/milp.ts`), and the two have to agree to the last bit on what the
-// quantity is. Also the step from a craft count to the probability the card prints, off the same
-// underlying quantity: the judge's LP settles a craft count, and `craftsToProbability` is the closed
-// form from there to a number a player reads; nothing here re-derives the LP's own answer.
+// The per-target objective g(s) = log(1 - e^-s), its derivative, and the line search Frank-Wolfe runs on it. The judge
+// (`solver/evaluator.ts`) and the MILP writer (`solver/milp.ts`) both take g from here, so they agree on it to the last
+// bit. Also the step from a craft count to the probabilities the card prints.
 
 import type { RecipeDAG } from './types';
 
-// g(s) = log(1 - exp(-s)), computed as log(-expm1(-s)). The form matters: evaluating `1 - exp(-s)` directly
-// cancels in the s ~ 1e-13 regime the arena scores in.
+// g(s), computed as log(-expm1(-s)): `1 - exp(-s)` loses its digits to cancellation at the s ~ 1e-13 the arena scores.
 export function logHit(s: number): number {
   return s > 0 ? Math.log(-Math.expm1(-s)) : -Infinity;
 }
 
-// g'(s); grows like 1/s as s -> 0, capped to keep linearizations finite. The cut generator in
-// `solver/milp.ts` deliberately does *not* use this — at s ~ 1e-13 the cap is active at every tangent point.
-export const GPRIME_CAP = 1e12;
+// g' grows like 1/s as s -> 0, so the judge caps it to keep its linearizations finite. The cut generator in
+// `solver/milp.ts` must not use the capped form: at s ~ 1e-13 every tangent would get the same slope (`solver/SPEC.md`
+// section 4).
+const GPRIME_CAP = 1e12;
 
 export function gPrime(s: number): number {
   return s <= 0 ? GPRIME_CAP : Math.min(1 / Math.expm1(s), GPRIME_CAP);
 }
 
-// Q = -log(1 - p), a target's score per unit of expected drop. Certainty is +Infinity, which no LP matrix
-// can carry, so every matrix substitutes the same proxy for it; see SPEC.md section 4. Both live here,
-// with `logHit`, because the pipeline and the MILP writer have to agree to the bit on what a target is
-// worth; neither is the other's caller.
-export const Q_CERTAIN_PROXY = 1e4;
+// What stands in for an infinite Q in every matrix, since no LP can carry infinity (`solver/SPEC.md` section 4).
+const Q_CERTAIN_PROXY = 1e4;
 
+// Q = -log(1 - p), a target's score per craft. Infinity when a craft is certain to be legendary.
 export function qOf(craftProbability: number): number {
   if (!(craftProbability > 0)) return 0;
   return craftProbability >= 1 ? Infinity : -Math.log(1 - craftProbability);
@@ -38,8 +33,7 @@ export function finiteQ(q: number): number {
 
 const GOLDEN = (Math.sqrt(5) - 1) / 2;
 
-// argmax over [0, 1] of a unimodal (concave) f. Robust to f returning
-// -Infinity on part of the interval.
+// argmax over [0, 1] of a unimodal (concave) f, which may be -Infinity on part of the interval.
 export function goldenSectionArgmax(f: (x: number) => number, iters = 100): number {
   let a = 0;
   let b = 1;
@@ -71,7 +65,7 @@ export interface ProbabilityFields {
   dropProbability: number;
 }
 
-// 1 - exp(logMiss) for logMiss <= 0, with a positive zero where nothing can miss: `-Math.expm1(0)` is -0.
+// 1 - exp(logMiss) for logMiss <= 0. The guard gives 0 where nothing can hit, since `-Math.expm1(0)` is -0.
 function hitOf(logMiss: number): number {
   return logMiss < 0 ? -Math.expm1(logMiss) : 0;
 }
@@ -89,9 +83,8 @@ export function craftsToProbability(
   const node = recipeDag.get(root);
   const pCraft = node?.legendaryCraftProbability ?? 0;
 
-  // Every probability here is 1 - exp(-x) for some x >= 0, so each is computed as -expm1(-x) off the
-  // log of its miss probability, as `logHit` is: `1 - exp(...)` cancels to a few digits at the ~1e-13
-  // probabilities the judge resolves, and the card would then print a figure the judge never graded.
+  // Each probability comes from the log of its miss probability through `expm1`, for the reason `logHit` does it: the
+  // card would otherwise print a figure that differs from the one the judge graded.
   const crafts = craftCount > 0 ? craftCount : 0;
   const certainCraft = pCraft >= 1 && crafts > 0;
   const logCraftMiss = pCraft > 0 && crafts > 0 && !certainCraft ? crafts * Math.log1p(-pCraft) : 0;
@@ -103,5 +96,5 @@ export function craftsToProbability(
 
   const bestProbability = certainCraft ? 1 : hitOf(logCraftMiss + logDropMiss);
 
-  return { bestProbability, craftProbability: craftProbability, dropProbability };
+  return { bestProbability, craftProbability, dropProbability };
 }

@@ -1,6 +1,5 @@
-// `formatProbability` / `formatExpectedCount` (`lib/probability.ts`), which every probability the
-// optimizer shows goes through. The spec lives here rather than beside the source because `lib`'s
-// own jest setup does not currently run, and the optimizer is the only consumer.
+// `formatProbability` and `formatExpectedCount` (`lib/probability.ts`). The spec is here because `lib`'s own jest setup
+// does not run.
 
 import { describe, expect, it } from 'vitest';
 import { formatExpectedCount, formatProbability } from 'lib';
@@ -10,7 +9,7 @@ describe('formatProbability', () => {
     expect(formatProbability(0)).toBe('0%');
     expect(formatProbability(1)).toBe('100%');
   });
-  it('never rounds up to a certainty the solver did not claim', () => {
+  it('never rounds up to 100%', () => {
     expect(formatProbability(0.9999)).toBe('>99.9%');
     expect(formatProbability(0.999)).toBe('99.9%');
   });
@@ -29,7 +28,7 @@ describe('formatProbability', () => {
     expect(formatProbability(2.9e-8)).toBe('2.9×10⁻⁶%');
     expect(formatProbability(1.23e-13)).toBe('1.2×10⁻¹¹%');
   });
-  it('bands on the rounded value, not the raw one', () => {
+  it('chooses the format from the rounded value', () => {
     expect(formatProbability(9.96e-4)).toBe('0.1%');
     expect(formatProbability(9.97e-5)).toBe('0.01%');
     expect(formatProbability(9.97e-6)).toBe('1.0×10⁻³%');
@@ -38,7 +37,7 @@ describe('formatProbability', () => {
     expect(formatProbability(6.25e-6)).not.toBe(formatProbability(1e-8));
     expect(formatProbability(6.25e-6)).not.toBe('0%');
   });
-  it('passes NaN through rather than printing a number', () => {
+  it('passes NaN through', () => {
     expect(formatProbability(NaN)).toBe('NaN');
   });
 });

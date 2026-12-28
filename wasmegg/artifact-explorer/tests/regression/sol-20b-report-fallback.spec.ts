@@ -1,4 +1,5 @@
-// SOL-20(b): the exact evaluation throws during emit, so craftSplit is dropped while the allocation stands.
+// SOL-20(b): when the exact evaluation of the final plan threw, the solver dropped its report and craft split, and the
+// page printed another joint probability. The evaluation has to be tried again at the lower precision the search uses.
 import { describe, expect, it, vi } from 'vitest';
 import { optimizeFull } from 'lib/mission-optimizer/optimizer-core';
 import { craftDag, makeOpt } from '../unit/spec-helpers';
@@ -17,7 +18,7 @@ vi.mock('lib/mission-optimizer/solver/evaluator', async importOriginal => {
 });
 
 describe('SOL-20(b): dropped report', () => {
-  it('printed joint is the same whether or not the exact evaluation succeeded', async () => {
+  it('prints the same joint probability when the exact evaluation throws', async () => {
     const run = () =>
       optimizeFull({
         options: [makeOpt(10, 1000, [['B', 5]])],

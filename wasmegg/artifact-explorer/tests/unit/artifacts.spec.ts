@@ -1,20 +1,19 @@
-// Comparators run at import time; assert their ordering, not just execution coverage.
+// The comparators of the artifact catalogs, and the catalog they sort at import time.
 
 import { describe, expect, it } from 'vitest';
-import { ei } from 'lib';
+import { allPossibleTiers, ei } from 'lib';
 
-import { artifacts, artifactTiers, cmpArtifacts, cmpArtifactTiers, newArtifact } from '@/lib/artifacts';
+import { artifacts, cmpArtifacts, cmpArtifactTiers, newArtifact } from '@/lib/artifacts';
 
 const Rarity = ei.ArtifactSpec.Rarity;
 
-const familyKeys = [...new Set(artifactTiers.map(t => t.family.sort_key))].sort((a, b) => a - b);
-const inFamily = (sortKey: number) => artifactTiers.filter(t => t.family.sort_key === sortKey);
+const sortedTiers = [...allPossibleTiers].sort(cmpArtifactTiers);
+const familyKeys = [...new Set(sortedTiers.map(t => t.family.sort_key))].sort((a, b) => a - b);
+const inFamily = (sortKey: number) => sortedTiers.filter(t => t.family.sort_key === sortKey);
 
 describe('cmpArtifactTiers', () => {
   it('ranks the family ahead of the tier number', () => {
-    // The last tier of the first family against the first tier of the second. A comparator that
-    // consulted `tier_number` before `family.sort_key` would order exactly this pair the other way,
-    // and any pair drawn from the same tier position would not tell the two apart.
+    // The higher tier number is in the earlier family, so the two keys disagree about this pair.
     const lateInEarlyFamily = inFamily(familyKeys[0]).at(-1)!;
     const earlyInLateFamily = inFamily(familyKeys[1])[0];
     expect(lateInEarlyFamily.tier_number).toBeGreaterThan(earlyInLateFamily.tier_number);
@@ -34,24 +33,21 @@ describe('cmpArtifactTiers', () => {
   });
 
   it('calls a tier equal to itself', () => {
-    // A comparator that never returns zero makes `sort` order-dependent and `cmpArtifacts` skip
-    // rarity entirely, since it only consults rarity on a tier tie.
-    for (const tier of artifactTiers) {
+    // `cmpArtifacts` looks at rarity only when this returns 0.
+    for (const tier of sortedTiers) {
       expect(cmpArtifactTiers(tier, tier)).toBe(0);
     }
   });
 
   it('is antisymmetric over every pair of tiers that exists', () => {
-    // 133 tiers, so 8778 pairs: cheap enough to check exhaustively rather than sample. A
-    // comparator that answers "greater" in both directions still sorts to *something*, which is
-    // why the sorted arrays below cannot catch this on their own.
+    // The sorted array below cannot show this: a comparator that contradicts itself still sorts to something.
     const violations: string[] = [];
-    for (let i = 0; i < artifactTiers.length; i++) {
-      for (let j = i + 1; j < artifactTiers.length; j++) {
-        const forward = cmpArtifactTiers(artifactTiers[i], artifactTiers[j]);
-        const backward = cmpArtifactTiers(artifactTiers[j], artifactTiers[i]);
+    for (let i = 0; i < sortedTiers.length; i++) {
+      for (let j = i + 1; j < sortedTiers.length; j++) {
+        const forward = cmpArtifactTiers(sortedTiers[i], sortedTiers[j]);
+        const backward = cmpArtifactTiers(sortedTiers[j], sortedTiers[i]);
         if (forward + backward !== 0 || forward === 0) {
-          violations.push(`${artifactTiers[i].name} vs ${artifactTiers[j].name}: ${forward} / ${backward}`);
+          violations.push(`${sortedTiers[i].name} vs ${sortedTiers[j].name}: ${forward} / ${backward}`);
         }
       }
     }
@@ -71,9 +67,7 @@ describe('cmpArtifacts', () => {
     expect(cmpArtifacts(common, common)).toBe(0);
   });
 
-  it('never lets rarity outrank the tier order', () => {
-    // A legendary of the lowest tier still sorts before a common of the highest: rarity is the
-    // last key, not a bonus added to the others.
+  it('puts the tier order ahead of rarity', () => {
     const legendaryLow = newArtifact(tiers[0], Rarity.LEGENDARY);
     const commonHigh = newArtifact(tiers.at(-1)!, Rarity.COMMON);
 
@@ -82,29 +76,9 @@ describe('cmpArtifacts', () => {
   });
 });
 
-describe('the catalogues sorted at import time', () => {
-  // Both checks restate the ordering rule rather than calling the comparator: asking the
-  // comparator whether its own output is sorted passes for any consistent comparator, including
-  // one sorting backwards.
-  it('leaves artifactTiers in (family, tier) order', () => {
-    const outOfOrder: string[] = [];
-    for (let i = 1; i < artifactTiers.length; i++) {
-      const prev = artifactTiers[i - 1];
-      const next = artifactTiers[i];
-      const ordered =
-        prev.family.sort_key < next.family.sort_key ||
-        (prev.family.sort_key === next.family.sort_key && prev.tier_number <= next.tier_number);
-      if (!ordered) outOfOrder.push(`${prev.name} before ${next.name}`);
-    }
-    expect(outOfOrder.slice(0, 5)).toEqual([]);
-    expect(artifactTiers.map(t => t.name).slice(0, 4)).toEqual([
-      'Ancient puzzle cube',
-      'Puzzle cube',
-      'Mystical puzzle cube',
-      'Unsolvable puzzle cube',
-    ]);
-  });
-
+describe('the catalog sorted at import time', () => {
+  // This states the order again instead of calling the comparator, which would agree with its own output even if it
+  // sorted backwards.
   it('leaves artifacts in (family, tier, rarity) order', () => {
     const outOfOrder: string[] = [];
     for (let i = 1; i < artifacts.length; i++) {
@@ -117,8 +91,7 @@ describe('the catalogues sorted at import time', () => {
       if (!ordered) outOfOrder.push(`${prev.name}/${prev.rarity} before ${next.name}/${next.rarity}`);
     }
     expect(outOfOrder.slice(0, 5)).toEqual([]);
-    // The rarity key has to actually be exercised by the data, or the check above would hold on an
-    // ordering that ignored it.
+    // Enough neighbors share a tier for the check above to depend on rarity.
     const tiedTiers = artifacts.filter(
       (a, i) =>
         i > 0 &&

@@ -1,26 +1,21 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import vue from '@vitejs/plugin-vue';
 
-// The arena is opt-in, via `ARENA`. `pnpm arena` sets it; `pnpm test` does not.
-//
-// Excluded here rather than skipped inside the spec, because a skip still pays for the file's imports: the
-// roster awaits the 3.4MB HiGHS wasm at module scope and the instance generator pulls in the ~18MB loot
-// dataset, which is 90 seconds before a single `describe` callback runs.
+// The arena sweep runs only with `ARENA` set, which `pnpm arena` does. It is excluded here instead of skipped in the
+// spec because a skipped spec still loads its imports, which include the HiGHS wasm and the 84 MB loot dataset.
 const ARENA_REQUESTED = process.env.ARENA !== undefined;
 
-// `tests/arena/invariants.spec.ts`. Kept as a constant because getting it wrong fails open: a stale path
-// matches nothing, the exclude silently does nothing, and `pnpm test` starts running the 12-minute sweep.
+// Update this when the spec moves. A path that matches nothing gives no error, and `pnpm test` would run the whole
+// sweep.
 const ARENA_SWEEP = 'tests/arena/invariants.spec.ts';
 
-// Same treatment for the node-budget bench, opt-in via `BENCH`: importing it costs the wasm and the loot dataset
-// even though it asserts nothing.
+// The node-budget bench runs only with `BENCH` set, for the same reason.
 const BENCH_REQUESTED = process.env.BENCH !== undefined;
 const TUNING_BENCH = 'tests/arena/tuning-bench.spec.ts';
 
 export default defineConfig({
   plugins: [vue()],
-  // Parse the 82MB loot dataset as JSON instead of generating per-key JS exports.
-  // It is imported only as a default.
+  // Parse the loot dataset as one JSON value instead of generating an export per key. It is only imported as a default.
   json: { stringify: true, namedExports: false },
   resolve: {
     alias: {
@@ -30,9 +25,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.{test,spec}.ts'],
-    // Only the sweep itself. Excluding the whole of `tests/arena/` would silently retire the arena's own
-    // checks — including the spec `arena:check` names directly, which would then select no files at all and
-    // exit non-zero.
+    // These two files only. The other specs in `tests/arena/` belong to `pnpm test`, and `pnpm arena:check` runs one of
+    // them through this config.
     exclude: [
       ...configDefaults.exclude,
       ...(ARENA_REQUESTED ? [] : [ARENA_SWEEP]),
@@ -40,7 +34,6 @@ export default defineConfig({
     ],
     coverage: {
       provider: 'v8',
-      // `src/` is production only, so this needs no spec exclusion: the tests live under `tests/`.
       include: ['src/**/*.ts'],
     },
   },

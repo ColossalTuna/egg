@@ -1,5 +1,5 @@
-// Mounts the real ArtifactMissionOptimizer.vue with a headless renderer (no DOM). A spec stubs the presentational
-// children, the worker client and the network with `vi.mock`, which has to be written in the spec itself.
+// Mounts the real ArtifactMissionOptimizer.vue without a DOM. A spec stubs the child components, the worker client and
+// the network with `vi.mock`, which only works from the spec's own file.
 import { createRenderer, defineComponent, h, ref, type Component, type Ref } from 'vue';
 
 interface Node {
@@ -39,7 +39,7 @@ const { createApp } = createRenderer<Node, Node>({
   nextSibling: n => (n.parent ? (n.parent.children[n.parent.children.indexOf(n) + 1] ?? null) : null),
 });
 
-// A child component that renders nothing of its own.
+// The module of a child component that renders nothing.
 export const stub = () => ({
   default: defineComponent({ inheritAttrs: false, setup: () => () => h('stub') }),
 });
@@ -61,9 +61,9 @@ const mounted: (() => void)[] = [];
 export function mountPage(page: Component, artifactIds: string[]): { state: PageState; unmount: () => void } {
   const instance = ref<PageState | null>(null) as Ref<PageState | null>;
   const app = createApp(defineComponent({ setup: () => () => h(page, { artifactIds, ref: instance }) }));
-  // vitest compiles single-file components for SSR here, and that output registers itself on this context.
+  // vitest compiles the components for SSR, and that output registers itself on this context and has no render
+  // function, which Vue warns about. Any other warning fails the spec.
   app.provide(Symbol.for('v-scx'), { modules: new Set() });
-  // Which is also why it warns that the page has no render function; what the page renders is not looked at here.
   app.config.warnHandler = message => {
     if (!message.startsWith('Component is missing template')) throw new Error(message);
   };
@@ -73,14 +73,14 @@ export function mountPage(page: Component, artifactIds: string[]): { state: Page
   return { state: instance.value!, unmount };
 }
 
-// Unmounts whatever a failed test left behind, so its solves cannot reach the next one.
+// Unmounts what a failed test left mounted, whose solves would otherwise reach the next test.
 export function unmountAll() {
   for (const unmount of mounted.splice(0)) unmount();
 }
 
 export const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-// Past the 250 ms debounce and until the solve is over.
+// Waits out the page's 250 ms debounce and then its solve.
 export async function settle(state: PageState, maxMs = 90_000) {
   const until = Date.now() + maxMs;
   await sleep(350);

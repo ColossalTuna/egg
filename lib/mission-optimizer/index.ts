@@ -1,6 +1,6 @@
-// The mission optimizer's main-thread surface, shared by the artifact explorer and the ascension planner.
-// Importing this barrel pulls in the loot dataset (`./loot`), so it belongs behind a lazy import anywhere
-// the optimizer is optional; the worker imports `./optimizer-core` directly for the same reason. See OPTIMIZER.md.
+// The mission optimizer's main-thread surface, shared by the artifact explorer and the ascension planner. This barrel
+// pulls in the loot dataset (`./loot`), so import it lazily where the optimizer is optional. It must not import
+// `./optimizer-core`, which would put the solver in the main bundle. See OPTIMIZER.md.
 
 export * from './missions';
 export * from './loot';
@@ -13,11 +13,10 @@ import { generateRecipeDag } from './problem-inputs';
 import { legendaryDataIsSparse } from './loot';
 import { computeMissionLegendaryRows, type TargetView } from './optimizer-views';
 import { computeCraftChainTree } from './optimizer-tree';
-import { computePlanCraftingCost, type PlanCost } from './optimizer-cost';
+import { computePlanCraftingCost, previousCraftsOf, type PlanCost } from './optimizer-cost';
 import { ei, getArtifactTierPropsFromId, getCraftingInfoFromLevel, iconURL, Inventory, InventoryItem } from '../index';
 
-// An undefined previousCraftsOverride means "read each target's own crafted
-// count from the save"; a defined one applies to every target.
+// `previousCraftsOverride` applies to every target. Without it, each target uses its own crafted count from the save.
 export function buildRecipeDag(
   desiredArtifactNodeIds: string[],
   playerLevel: number,
@@ -26,64 +25,56 @@ export function buildRecipeDag(
 ): Map<string, DAGNode> {
   const recipeDag = new Map<string, DAGNode>();
 
-  for (const artifact of desiredArtifactNodeIds) {
-    generateRecipeDag(artifact, recipeDag);
-    const artifactProps = getArtifactTierPropsFromId(artifact);
-    const artifactItem = new InventoryItem(artifactProps.afx_id, artifactProps.afx_level);
-    const artifactDagNode = recipeDag.get(artifact)!;
-    const previousCrafts =
-      previousCraftsOverride !== undefined
-        ? previousCraftsOverride
-        : playerInventory
-          ? playerInventory.getItem({ name: artifactProps.afx_id, level: artifactProps.afx_level }).crafted
-          : 0;
+  for (const nodeId of desiredArtifactNodeIds) {
+    generateRecipeDag(nodeId, recipeDag);
 
-    // `craftChance` throws for a rarity the tier has no effect at (a T1, or a tier with no legendary, as a
-    // legacy link can still name). No legendary effect means no legendary craft: the node keeps a craft
-    // probability of 0, so its figure is drop-only, rather than taking the whole page down.
-    const hasLegendary = (artifactProps.effects ?? []).some(e => e.afx_rarity === ei.ArtifactSpec.Rarity.LEGENDARY);
-    // craftChance returns a percentage value, not a raw probability
-    artifactDagNode.legendaryCraftProbability = hasLegendary
-      ? artifactItem.craftChance(
-          getCraftingInfoFromLevel(playerLevel).rarityMult,
-          ei.ArtifactSpec.Rarity.LEGENDARY,
-          previousCrafts
-        ) / 100.0
-      : 0;
+    // `craftChance` throws for a tier that has no legendary, which an old link can still name. Such a target keeps the
+    // craft probability of 0 that `generateRecipeDag` gives every node.
+    const props = getArtifactTierPropsFromId(nodeId);
+    const hasLegendary = (props.effects ?? []).some(e => e.afx_rarity === ei.ArtifactSpec.Rarity.LEGENDARY);
+    if (!hasLegendary) continue;
+
+    const craftChancePercent = new InventoryItem(props.afx_id, props.afx_level).craftChance(
+      getCraftingInfoFromLevel(playerLevel).rarityMult,
+      ei.ArtifactSpec.Rarity.LEGENDARY,
+      previousCraftsOverride ?? previousCraftsOf(playerInventory, nodeId)
+    );
+    recipeDag.get(nodeId)!.legendaryCraftProbability = craftChancePercent / 100;
   }
 
   return recipeDag;
 }
 
-// Counted across all rarities: this is "copies you can feed a recipe", never
-// "you already own a legendary". See OPTIMIZER.md.
+// The copies the player can feed a recipe, by node. Every rarity counts, because each can be demoted to common; an
+// owned legendary is not credited as one. See OPTIMIZER.md.
 export function computeOwnedStock(
   playerInventory: Inventory | null | undefined,
   desiredArtifactNodeIds: string[],
   recipeDag: Map<string, DAGNode>
 ) {
   const ownedStock = new Map<string, number>();
+  if (!playerInventory) return ownedStock;
 
-  if (playerInventory) {
-    // Must match `solver/model.ts`'s item relation exactly: the same nodes get a conservation row.
-    const hasParent = new Set<string>();
-    for (const node of recipeDag.values()) {
-      if (node.isLeaf) continue;
-      for (const child of node.children) hasParent.add(child.nodeId);
-    }
-    const unconsumedTargets = new Set(desiredArtifactNodeIds.filter(id => !hasParent.has(id)));
-
-    for (const nodeId of recipeDag.keys()) {
-      if (unconsumedTargets.has(nodeId)) continue;
-      const props = getArtifactTierPropsFromId(nodeId);
-      const item = playerInventory.getItem({ name: props.afx_id, level: props.afx_level });
-      const total = item.have;
-      if (total > 0) ownedStock.set(nodeId, total);
-    }
+  // Copies of a target no recipe consumes can never be spent, so they are left out. "Consumed" must mean here what it
+  // means in `solver/model.ts`, which gives only consumed nodes a conservation row.
+  const consumed = new Set<string>();
+  for (const node of recipeDag.values()) {
+    if (node.isLeaf) continue;
+    for (const child of node.children) consumed.add(child.nodeId);
   }
+  const unconsumedTargets = new Set(desiredArtifactNodeIds.filter(id => !consumed.has(id)));
 
+  for (const nodeId of recipeDag.keys()) {
+    if (unconsumedTargets.has(nodeId)) continue;
+    const props = getArtifactTierPropsFromId(nodeId);
+    const { have } = playerInventory.getItem({ name: props.afx_id, level: props.afx_level });
+    if (have > 0) ownedStock.set(nodeId, have);
+  }
   return ownedStock;
 }
+
+// Items expected in smaller numbers than this are left off the card.
+const MIN_LISTED_DROPS = 0.05;
 
 function computeExpectedDrops(solution: OptimizerSolution, dag: Map<string, DAGNode>): DropRow[] {
   const totals = new Map<string, number>();
@@ -96,7 +87,7 @@ function computeExpectedDrops(solution: OptimizerSolution, dag: Map<string, DAGN
 
   const rows: DropRow[] = [];
   for (const [itemId, expected] of totals) {
-    if (expected < 0.05) continue;
+    if (expected < MIN_LISTED_DROPS) continue;
     const props = getArtifactTierPropsFromId(itemId);
     rows.push({
       itemId,
@@ -114,7 +105,7 @@ function computeExpectedDrops(solution: OptimizerSolution, dag: Map<string, DAGN
 }
 
 function computeFuelByEgg(solution: OptimizerSolution): Map<ei.Egg, number> {
-  const totals = new Map();
+  const totals = new Map<ei.Egg, number>();
 
   for (const choice of solution.choiceHistory) {
     for (const [egg, rate] of choice.actualFuelByEgg) {
@@ -125,15 +116,13 @@ function computeFuelByEgg(solution: OptimizerSolution): Map<ei.Egg, number> {
   return totals;
 }
 
-// Presentation-only fields, applied on the main thread after the worker returns. `optimize` in
-// `tests/unit/spec-helpers.ts` calls this too, so the in-process path and the worker path produce
-// identical solutions.
+// Fills in the presentation fields on the main thread, once the worker has returned: `choiceHistory` sorted by ship,
+// and the expected drops, whose names and icons the worker does not look up.
 export function finalizeSolutions(solutions: OptimizerSolution[], dag: RecipeDAG): OptimizerSolution[] {
   for (const solution of solutions) {
-    // Summed before the display sort, so the per-egg totals accumulate in the same (allocation) order as
-    // the core's own `fuelByEgg` and agree with it to the bit rather than to the last ulp.
+    // Summed before the sort, so the totals add up in the order `optimizer-core.ts` used and match its own to the bit.
     solution.fuelByEgg = computeFuelByEgg(solution);
-    // The slots' launches name their entry by index, so they follow it to its sorted place.
+    // Slot launches name their `choiceHistory` entry by index, so the indices are remapped with the sort.
     const order = solution.choiceHistory
       .map((choice: LaunchSolution, index) => ({ choice, index }))
       .sort((a, b) => a.choice.ship.shipType - b.choice.ship.shipType);
@@ -152,21 +141,19 @@ export interface SolutionView {
   planCost: PlanCost;
 }
 
-// What the solution card shows of a solution, one row per target it was solved for: read off `perTarget` rather
-// than the live selection, which can change between a solve and its answer. `inventory` is the one the solve
-// was asked against.
+// What the solution card shows, one row per target the solution was solved for. The live selection can change between a
+// solve and its answer, so the targets come from `perTarget`, and `inventory` must be the one the solve used.
 export function solutionView(solution: OptimizerSolution, inventory: Inventory | null): SolutionView {
   const targets = solution.perTarget.map(perTarget => {
-    const nodeId = perTarget.nodeId;
+    const { nodeId, dropProbability: p } = perTarget;
     const props = getArtifactTierPropsFromId(nodeId);
-    const p = perTarget.dropProbability;
     return {
       nodeId,
       name: props.name,
       iconUrl: iconURL('egginc/' + props.icon_filename, 64),
       perTarget,
       pCraft: solution.recipeDag.get(nodeId)?.legendaryCraftProbability ?? 0,
-      // The expected legendary drop count, from P(drop) = 1 - e^(-lambda).
+      // Expected legendary drops, from P(drop) = 1 - e^(-lambda).
       lambda: p > 0 && p < 1 ? -Math.log(1 - p) : 0,
       craftChainTree: computeCraftChainTree(solution, nodeId, inventory),
       missionLegendarySources: computeMissionLegendaryRows(solution, nodeId),
@@ -179,7 +166,6 @@ export function solutionView(solution: OptimizerSolution, inventory: Inventory |
 export type {
   CapacityVariant,
   CraftBudget,
-  OptimizerConfig,
   OptimizerSolution,
   LaunchOption,
   LaunchSolution,

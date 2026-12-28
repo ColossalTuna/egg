@@ -1,11 +1,11 @@
-// Sweep driver and reporting. Correctness (invariant violations) and quality (the judged joint
-// probability on the unperturbed instance) are measured apart; quality is in log10, spanning 1e-1 to 1e-19.
+// Runs a sweep and formats its scorecard. ARENA.md, "Reading the scorecard", explains the output. Quality is the mean
+// log10 of the judged joint probability, which spans 1e-1 to 1e-19.
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { unsupported, type ArenaSolver, type PlanResult } from './contract';
 import { run, takeLayoutTally, type LayoutTally } from './harness';
-import { generateInstance } from './instances';
+import { generateInstance, type ArenaInstance } from './instances';
 import { runChecks, type Check, type InvariantId, type Violation, type ViolationId } from './invariants';
 
 export interface InstanceResult {
@@ -14,19 +14,17 @@ export interface InstanceResult {
   targets: number;
   options: number;
   joint: number;
-  // Wall clock of the single unperturbed solve, not of the whole check set.
+  // The unperturbed solve alone; `checkMs` is the whole check set.
   solveMs: number;
   checkMs: number;
   violations: Violation[];
-  // Set when the instance was not solved at all: it has a sleep window or a 2x window the candidate does not
-  // declare support for (`contract.ts`, `unsupported`). Such an instance has no joint, no latency and no violations, and counts as neither clean
-  // nor failing.
+  // Why the instance was not solved (`unsupported` in `contract.ts`). Such an instance counts as neither clean nor
+  // failing. Absent: it was solved.
   skipped?: string;
-  // Checks that did not run on this instance, for the same reason.
+  // Checks that needed a capability the candidate lacks.
   skippedChecks: InvariantId[];
-  // What the candidate said of laying out its unperturbed plan (`layoutStats`), when it said anything: what the
-  // plan promised before layout, as log10 of its own judge's joint, and the launches trimmed and demoted on the
-  // way to the one delivered. Diagnostics: `joint` above is the harness's figure and the only one scored.
+  // What the candidate reported about laying out its unperturbed plan (`layoutStats`): the joint probability before
+  // layout, by its own judge, and the launches trimmed and demoted since. Not scored. Absent: it reported nothing.
   layout?: { plannedLog10?: number; trimmed: number; demoted: number };
 }
 
@@ -35,8 +33,22 @@ export interface SweepResult {
   description: string;
   instances: InstanceResult[];
   totalMs: number;
-  // What the candidate reported about laying its sleep-aware plans out, over every fresh solve of the sweep.
+  // Over every fresh solve of the sweep, the checks' included.
   layout: LayoutTally;
+}
+
+function unsolved(inst: ArenaInstance, outcome: Pick<InstanceResult, 'violations' | 'skipped'>): InstanceResult {
+  return {
+    seed: inst.seed,
+    label: inst.label,
+    targets: inst.targets.length,
+    options: 0,
+    joint: 0,
+    solveMs: 0,
+    checkMs: 0,
+    ...outcome,
+    skippedChecks: [],
+  };
 }
 
 export function sweep(
@@ -52,18 +64,7 @@ export function sweep(
     const inst = generateInstance(seed);
     const skip = unsupported(solver, inst);
     if (skip !== undefined) {
-      const r: InstanceResult = {
-        seed,
-        label: inst.label,
-        targets: inst.targets.length,
-        options: 0,
-        joint: 0,
-        solveMs: 0,
-        checkMs: 0,
-        violations: [],
-        skipped: skip,
-        skippedChecks: [],
-      };
+      const r = unsolved(inst, { violations: [], skipped: skip });
       instances.push(r);
       onInstance?.(r);
       continue;
@@ -72,23 +73,8 @@ export function sweep(
     try {
       solved = run(solver.plan, inst);
     } catch (err) {
-      instances.push({
-        seed,
-        label: inst.label,
-        targets: inst.targets.length,
-        options: 0,
-        joint: 0,
-        solveMs: 0,
-        checkMs: 0,
-        violations: [
-          {
-            invariant: 'C0-contract',
-            instance: inst.label,
-            detail: `solver threw: ${err instanceof Error ? err.message : String(err)}`,
-          },
-        ],
-        skippedChecks: [],
-      });
+      const detail = `solver threw: ${err instanceof Error ? err.message : String(err)}`;
+      instances.push(unsolved(inst, { violations: [{ invariant: 'C0-contract', instance: inst.label, detail }] }));
       continue;
     }
     const t0 = Date.now();
@@ -134,8 +120,9 @@ interface InvariantTally {
   count: number;
   instances: number;
   worstNats: number;
-  collapses: number; // a positive probability became exactly 0
-  rescues: number; // exactly 0 became a positive probability
+  // A positive probability became exactly 0, and the reverse.
+  collapses: number;
+  rescues: number;
 }
 
 function tally(r: SweepResult): InvariantTally[] {
@@ -175,21 +162,30 @@ function pad(s: string | number, n: number, right = false): string {
 }
 
 export function formatScorecard(r: SweepResult): string {
-  const lines: string[] = [];
   const ran = r.instances.filter(i => i.skipped === undefined);
+  return [
+    ...headerLines(r, ran),
+    ...violationLines(r),
+    ...latencyLines(ran),
+    ...layoutTallyLines(r.layout),
+    ...deliveredLines(ran),
+    ...qualityLines(ran),
+  ].join('\n');
+}
+
+function headerLines(r: SweepResult, ran: InstanceResult[]): string[] {
   const skippedInstances = r.instances.length - ran.length;
   const total = ran.reduce((a, i) => a + i.violations.length, 0);
   const clean = ran.filter(i => i.violations.length === 0).length;
-
-  lines.push('');
-  lines.push(`=== ${r.solverId} ===`);
-  lines.push(`    ${r.description}`);
-  lines.push(
+  const lines = [
+    '',
+    `=== ${r.solverId} ===`,
+    `    ${r.description}`,
     `    ${r.instances.length} instances` +
       (skippedInstances > 0 ? ` (${skippedInstances} skipped)` : '') +
       `, ${(r.totalMs / 1000).toFixed(1)}s total, ` +
-      `${total} violation(s), ${clean}/${ran.length} instances clean`
-  );
+      `${total} violation(s), ${clean}/${ran.length} instances clean`,
+  ];
   if (skippedInstances > 0) {
     const reasons = [...new Set(r.instances.map(i => i.skipped).filter(Boolean))].join('; ');
     lines.push(`    skipped ${skippedInstances} instance(s), not solved: ${reasons}`);
@@ -199,95 +195,99 @@ export function formatScorecard(r: SweepResult): string {
   for (const [id, n] of skippedChecks) {
     lines.push(`    skipped ${id} on ${n} instance(s): candidate does not support what it needs`);
   }
-
-  const t = tally(r);
-  if (t.length === 0) {
-    lines.push('    no violations');
-  } else {
-    lines.push('');
-    lines.push(
-      `    ${pad('invariant', 22)}${pad('count', 7, true)}${pad('instances', 11, true)}${pad('worst finite', 16, true)}${pad('to/from zero', 16, true)}`
-    );
-    for (const row of t) {
-      const worst = row.worstNats === 0 ? '-' : `${row.worstNats.toFixed(4)} nats`;
-      const zeros =
-        row.collapses === 0 && row.rescues === 0
-          ? '-'
-          : [row.collapses > 0 ? `${row.collapses}x p->0` : '', row.rescues > 0 ? `${row.rescues}x 0->p` : '']
-              .filter(Boolean)
-              .join(' ');
-      lines.push(
-        `    ${pad(row.invariant, 22)}${pad(row.count, 7, true)}${pad(row.instances, 11, true)}${pad(worst, 16, true)}${pad(zeros, 16, true)}`
-      );
-    }
-  }
-
-  const solveTimes = ran.map(i => i.solveMs).sort((a, b) => a - b);
-  if (solveTimes.length > 0) {
-    const q = (f: number) => solveTimes[Math.min(solveTimes.length - 1, Math.floor(f * solveTimes.length))];
-    lines.push('');
-    lines.push(
-      `    solve latency: median ${q(0.5).toFixed(0)}ms, p90 ${q(0.9).toFixed(0)}ms, max ${solveTimes[solveTimes.length - 1].toFixed(0)}ms`
-    );
-  }
-
-  const lt = r.layout;
-  if (lt.solves > 0) {
-    lines.push(
-      `    layout (candidate-reported, ${lt.solves} fresh sleep-on solve(s)): ${lt.plansTrimmed} plan(s) trimmed, ` +
-        `${lt.launchesTrimmed} launch(es) dropped (${lt.overnightTrimmed} overnight), ${lt.layoutSolves} layout MILP(s) ` +
-        `(${lt.marginResolves} margin re-solve(s)), ${lt.verifierRetries} verifier retr${lt.verifierRetries === 1 ? 'y' : 'ies'}` +
-        `, ${lt.plansDemoted} plan(s) demoted, ${lt.launchesDemoted} doubled launch(es) flown at 1x` +
-        `, ${lt.launchesPromoted} 1x launch(es) inside the window flown doubled`
-    );
-  }
-
-  // The unperturbed plans' promise against what was delivered, per instance and over the instances where the
-  // candidate stated both; every promise is the candidate's own figure, every delivery the harness's.
-  const laidOut = ran.filter(i => i.layout !== undefined);
-  if (laidOut.length > 0) {
-    lines.push('');
-    lines.push(
-      `    ${pad('instance', 12)}${pad('planned log10', 15, true)}${pad('delivered log10', 17, true)}${pad('gap', 9, true)}` +
-        `${pad('trimmed', 9, true)}${pad('demoted', 9, true)}`
-    );
-    let gaps = 0;
-    let gapSum = 0;
-    for (const i of laidOut) {
-      const planned = i.layout!.plannedLog10;
-      const delivered = log10(i.joint);
-      const gap = planned !== undefined && Number.isFinite(planned) ? planned - delivered : NaN;
-      if (Number.isFinite(gap)) {
-        gaps++;
-        gapSum += gap;
-      }
-      lines.push(
-        `    ${pad(i.label, 12)}${pad(planned === undefined ? '-' : planned.toFixed(3), 15, true)}` +
-          `${pad(delivered.toFixed(3), 17, true)}${pad(Number.isFinite(gap) ? gap.toFixed(3) : '-', 9, true)}` +
-          `${pad(i.layout!.trimmed, 9, true)}${pad(i.layout!.demoted, 9, true)}`
-      );
-    }
-    const trimmed = laidOut.reduce((a, i) => a + i.layout!.trimmed, 0);
-    const demoted = laidOut.reduce((a, i) => a + i.layout!.demoted, 0);
-    lines.push(
-      `    unperturbed plans: ${trimmed} launch(es) trimmed, ${demoted} demoted` +
-        (gaps > 0 ? `; mean planned-minus-delivered ${(gapSum / gaps).toFixed(4)} log10 over ${gaps}` : '')
-    );
-  }
-
-  const finite = ran.filter(i => i.joint > 0);
-  const zero = ran.length - finite.length;
-  if (finite.length > 0) {
-    const meanLog = finite.reduce((a, i) => a + log10(i.joint), 0) / finite.length;
-    lines.push(
-      `    quality: mean log10(joint) ${meanLog.toFixed(3)} over ${finite.length} scoring instance(s)` +
-        (zero > 0 ? `, ${zero} at exactly 0` : '')
-    );
-  }
-  return lines.join('\n');
+  return lines;
 }
 
-// Head-to-head on the unperturbed instance. A positive log10 delta means `b` found the better plan.
+function violationLines(r: SweepResult): string[] {
+  const rows = tally(r);
+  if (rows.length === 0) return ['    no violations'];
+  const lines = [
+    '',
+    `    ${pad('invariant', 22)}${pad('count', 7, true)}${pad('instances', 11, true)}${pad('worst finite', 16, true)}${pad('to/from zero', 16, true)}`,
+  ];
+  for (const row of rows) {
+    const worst = row.worstNats === 0 ? '-' : `${row.worstNats.toFixed(4)} nats`;
+    const zeros = [
+      row.collapses > 0 ? `${row.collapses}x p->0` : '',
+      row.rescues > 0 ? `${row.rescues}x 0->p` : '',
+    ].filter(Boolean);
+    lines.push(
+      `    ${pad(row.invariant, 22)}${pad(row.count, 7, true)}${pad(row.instances, 11, true)}${pad(worst, 16, true)}${pad(zeros.join(' ') || '-', 16, true)}`
+    );
+  }
+  return lines;
+}
+
+function latencyLines(ran: InstanceResult[]): string[] {
+  if (ran.length === 0) return [];
+  const solveTimes = ran.map(i => i.solveMs).sort((a, b) => a - b);
+  const quantile = (f: number) => solveTimes[Math.min(solveTimes.length - 1, Math.floor(f * solveTimes.length))];
+  const max = solveTimes[solveTimes.length - 1];
+  return [
+    '',
+    `    solve latency: median ${quantile(0.5).toFixed(0)}ms, p90 ${quantile(0.9).toFixed(0)}ms, max ${max.toFixed(0)}ms`,
+  ];
+}
+
+function layoutTallyLines(t: LayoutTally): string[] {
+  if (t.solves === 0) return [];
+  return [
+    `    layout (candidate-reported, ${t.solves} fresh solve(s)): ${t.plansTrimmed} plan(s) trimmed, ` +
+      `${t.launchesTrimmed} launch(es) dropped (${t.overnightTrimmed} overnight), ${t.layoutSolves} layout MILP(s) ` +
+      `(${t.marginResolves} margin re-solve(s)), ${t.verifierRetries} verifier retr${t.verifierRetries === 1 ? 'y' : 'ies'}` +
+      `, ${t.plansDemoted} plan(s) demoted, ${t.launchesDemoted} doubled launch(es) flown at 1x` +
+      `, ${t.launchesPromoted} 1x launch(es) inside the window flown doubled`,
+  ];
+}
+
+// What each unperturbed plan promised before layout, by the candidate's own figure, against what the harness scored.
+function deliveredLines(ran: InstanceResult[]): string[] {
+  const laidOut = ran.flatMap(i => (i.layout ? [{ label: i.label, joint: i.joint, ...i.layout }] : []));
+  if (laidOut.length === 0) return [];
+  const lines = [
+    '',
+    `    ${pad('instance', 12)}${pad('planned log10', 15, true)}${pad('delivered log10', 17, true)}${pad('gap', 9, true)}` +
+      `${pad('trimmed', 9, true)}${pad('demoted', 9, true)}`,
+  ];
+  let gaps = 0;
+  let gapSum = 0;
+  let trimmed = 0;
+  let demoted = 0;
+  for (const i of laidOut) {
+    const planned = i.plannedLog10;
+    const delivered = log10(i.joint);
+    const gap = planned !== undefined && Number.isFinite(planned) ? planned - delivered : NaN;
+    if (Number.isFinite(gap)) {
+      gaps++;
+      gapSum += gap;
+    }
+    trimmed += i.trimmed;
+    demoted += i.demoted;
+    lines.push(
+      `    ${pad(i.label, 12)}${pad(planned === undefined ? '-' : planned.toFixed(3), 15, true)}` +
+        `${pad(delivered.toFixed(3), 17, true)}${pad(Number.isFinite(gap) ? gap.toFixed(3) : '-', 9, true)}` +
+        `${pad(i.trimmed, 9, true)}${pad(i.demoted, 9, true)}`
+    );
+  }
+  lines.push(
+    `    unperturbed plans: ${trimmed} launch(es) trimmed, ${demoted} demoted` +
+      (gaps > 0 ? `; mean planned-minus-delivered ${(gapSum / gaps).toFixed(4)} log10 over ${gaps}` : '')
+  );
+  return lines;
+}
+
+function qualityLines(ran: InstanceResult[]): string[] {
+  const scoring = ran.filter(i => i.joint > 0);
+  if (scoring.length === 0) return [];
+  const zero = ran.length - scoring.length;
+  const meanLog = scoring.reduce((a, i) => a + log10(i.joint), 0) / scoring.length;
+  return [
+    `    quality: mean log10(joint) ${meanLog.toFixed(3)} over ${scoring.length} scoring instance(s)` +
+      (zero > 0 ? `, ${zero} at exactly 0` : ''),
+  ];
+}
+
+// Head-to-head on the unperturbed instances. A positive log10 delta means `b` found the better plan.
 export function formatComparison(a: SweepResult, b: SweepResult): string {
   const lines: string[] = [];
   lines.push('');
@@ -350,7 +350,7 @@ export function formatComparison(a: SweepResult, b: SweepResult): string {
 export function writeResults(dir: string, r: SweepResult): string {
   const path = resolve(dir, `${r.solverId}.json`);
   mkdirSync(dirname(path), { recursive: true });
-  // JSON has no infinity, and `JSON.stringify` silently writes `null` for one.
+  // `JSON.stringify` writes `null` for an infinity.
   writeFileSync(
     path,
     JSON.stringify(r, (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? String(v) : v), 2)

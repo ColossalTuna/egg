@@ -1,102 +1,67 @@
-// What `optimizeFull` owes its caller, rather than what the search does inside. The plan's shape is the
-// arena's subject; what is left here is input that comes from the UI and numbers a user reads.
+// `optimizeFull` on input the UI can produce, and the numbers a player reads off its result. The quality of its plans
+// is tested by the arena.
 
 import { describe, it, expect } from 'vitest';
 import { optimizeFull } from 'lib/mission-optimizer/optimizer-core';
 import { computeCraftChainTree } from 'lib/mission-optimizer/optimizer-tree';
-import { craftDag, makeNode, makeOpt } from './spec-helpers';
-import type { RecipeDAG } from 'lib/mission-optimizer/types';
+import { craftArgs, craftDag, makeNode, makeOpt } from './spec-helpers';
 
 describe('optimizeFull', () => {
   it('handles an empty option list', async () => {
-    const sol = await optimizeFull({
-      options: [],
-      recipeDag: craftDag(),
-      desiredArtifactNodeIds: ['A'],
-      fuelCapacity: 1000,
-      timeCapacityPerSlot: 100,
-      ownedStock: new Map(),
-    });
+    const sol = await optimizeFull(craftArgs([], { fuelCapacity: 1000, timeCapacityPerSlot: 100 }));
     expect(sol.bestProbability).toBeCloseTo(0, 9);
     expect(sol.choiceHistory).toHaveLength(0);
     expect(sol.fuelUsed).toBeCloseTo(0, 9);
   });
 
   it('values direct legendary drops when crafting is impossible', async () => {
-    // pCraft=0, so the only value is the 0.1 legendary drop rate. 10 launches
-    // give lambda=1 and drop probability 1 - e^-1. Checked against the closed
-    // form, not against another code path.
-    const dag: RecipeDAG = new Map([
-      ['A', makeNode('A', false, [['B', 1]], 0)],
-      ['B', makeNode('B', true)],
-    ]);
-    const optLeg = makeOpt(10, 10, [['B', 1]], [['A', 0.1]]);
-    const sol = await optimizeFull({
-      options: [optLeg],
-      recipeDag: dag,
-      desiredArtifactNodeIds: ['A'],
-      fuelCapacity: 100,
-      timeCapacityPerSlot: 100,
-      ownedStock: new Map(),
-    });
+    // Fuel for 10 launches at 0.1 legendaries each: a Poisson rate of 1, so a drop probability of 1 - e^-1.
+    const option = makeOpt(10, 10, [['B', 1]], [['A', 0.1]]);
+    const sol = await optimizeFull(
+      craftArgs([option], { recipeDag: craftDag(0), fuelCapacity: 100, timeCapacityPerSlot: 100 })
+    );
     expect(sol.craftProbability).toBeCloseTo(0, 9);
     expect(sol.dropProbability).toBeCloseTo(1 - Math.exp(-1), 6);
     expect(sol.bestProbability).toBeCloseTo(1 - Math.exp(-1), 6);
   });
 
-  it('snapshots base_yield and keeps it out of the dropped column', async () => {
-    // The craft-chain card shows owned and dropped as separate columns; stock
-    // the player already had must not be reported as something a mission found.
+  it('reports owned stock separately from what the missions drop', async () => {
+    // Real ids, because the craft-chain tree looks them up.
     const root = 'puzzle-cube-2';
     const leaf = 'puzzle-cube-1';
-    const dag: RecipeDAG = new Map([
-      [root, makeNode(root, false, [[leaf, 1]], 0.1)],
-      [leaf, makeNode(leaf, true)],
-    ]);
-    const sol = await optimizeFull({
-      options: [makeOpt(0, 10, [[leaf, 1]])],
-      recipeDag: dag,
-      desiredArtifactNodeIds: [root],
-      fuelCapacity: 1_000_000,
-      timeCapacityPerSlot: 50,
-      ownedStock: new Map([[leaf, 5]]),
-    });
+    const sol = await optimizeFull(
+      craftArgs([makeOpt(0, 10, [[leaf, 1]])], {
+        recipeDag: new Map([
+          [root, makeNode(root, false, [[leaf, 1]], 0.1)],
+          [leaf, makeNode(leaf, true)],
+        ]),
+        desiredArtifactNodeIds: [root],
+        fuelCapacity: 1_000_000,
+        timeCapacityPerSlot: 50,
+        ownedStock: new Map([[leaf, 5]]),
+      })
+    );
     expect(sol.ownedStock.get(leaf)).toBe(5);
-    // 10s per launch, 50s per-slot horizon, 3 slots: 5 per slot -> 15 dropped
-    expect(sol.supplyByItem.get(leaf)).toBeCloseTo(20, 9); // 5 owned + 15 dropped
+    // Five 10-second launches in each of three slots drop 15, on top of the 5 owned.
+    expect(sol.supplyByItem.get(leaf)).toBeCloseTo(20, 9);
     const leafNode = computeCraftChainTree(sol, root, null)?.children.find(n => n.nodeId === leaf);
     expect(leafNode).toBeDefined();
     expect(leafNode!.metrics.droppedShare).toBeCloseTo(15, 9);
   });
 
-  it('treats a NaN or negative budget as zero (no launches)', async () => {
-    // An empty input field upstream arrives as NaN; degrade to the no-launch baseline rather than leak it
-    // into the solve. Reachable from the UI and nowhere else.
-    const opts = [makeOpt(10, 10, [['B', 1]]), makeOpt(0, 3, [['B', 1]])];
+  it('treats a NaN, negative or infinite budget as zero', async () => {
+    // An empty input field arrives as NaN.
+    const options = [makeOpt(10, 10, [['B', 1]]), makeOpt(0, 3, [['B', 1]])];
     for (const timeCapacityPerSlot of [NaN, -5, Infinity]) {
-      const sol = await optimizeFull({
-        options: opts,
-        recipeDag: craftDag(0.1),
-        desiredArtifactNodeIds: ['A'],
-        fuelCapacity: 1000,
-        timeCapacityPerSlot,
-        ownedStock: new Map(),
-      });
+      const sol = await optimizeFull(craftArgs(options, { fuelCapacity: 1000, timeCapacityPerSlot }));
       expect(sol.choiceHistory).toHaveLength(0);
       expect(sol.fuelUsed).toBe(0);
       expect(sol.timeUnitsUsed).toBe(0);
       expect(Number.isFinite(sol.bestProbability)).toBe(true);
     }
-    const solNaNFuel = await optimizeFull({
-      options: opts,
-      recipeDag: craftDag(0.1),
-      desiredArtifactNodeIds: ['A'],
-      fuelCapacity: NaN,
-      timeCapacityPerSlot: 100,
-      ownedStock: new Map(),
-    });
-    // the zero-fuel option is still launchable against the time budget
-    expect(solNaNFuel.fuelUsed).toBe(0);
-    expect(solNaNFuel.timeUnitsUsed).toBeLessThanOrEqual(100);
+    // Without fuel the zero-fuel option can still launch.
+    const noFuel = await optimizeFull(craftArgs(options, { fuelCapacity: NaN, timeCapacityPerSlot: 100 }));
+    expect(noFuel.fuelUsed).toBe(0);
+    expect(noFuel.timeUnitsUsed).toBeLessThanOrEqual(100);
   });
 });

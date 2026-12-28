@@ -9,32 +9,28 @@ import {
 import type { OptimizeArgs } from './optimizer-core';
 import type { OptimizerSolution } from './types';
 
-// Exactly what the solve takes: the client only adds an id and narrows `ship` for structured clone, so
-// a new solver argument reaches the worker without being spelled out again here.
 export type OptimizerRequestInput = OptimizeArgs;
 
 export interface OptimizerClient {
-  // Resolves with null if a newer request superseded this one, or if the
-  // client was terminated: "no result is coming, leave state alone".
+  // Resolves with null when a newer request supersedes this one or the client is terminated: no result is coming, and
+  // the caller should leave its state alone.
   run(input: OptimizerRequestInput): Promise<OptimizerSolution[] | null>;
   terminate(): void;
 }
 
 export function createOptimizerClient(): OptimizerClient {
+  // Ids keep counting when a worker is replaced, so no two requests of a client share one.
   let nextId = 1;
   let latestId = 0;
   const pending = new Map<number, { resolve(v: OptimizerSolution[] | null): void; reject(e: Error): void }>();
 
-  // Request ids keep counting across workers, so a reply can never be mistaken
-  // for one destined to a different generation of the same client.
   let worker: Worker | null = null;
   let terminated = false;
 
   function spawn(): Worker {
     const w = new Worker(new URL('./optimizer.worker.ts', import.meta.url), { type: 'module' });
     w.onmessage = (e: MessageEvent<OptimizerResponse>) => {
-      // A discarded worker can still have a queued message; it must not settle
-      // a request belonging to its replacement.
+      // A discarded worker can still have a message queued.
       if (w !== worker) return;
       const res = e.data;
       const entry = pending.get(res.id);
@@ -49,8 +45,7 @@ export function createOptimizerClient(): OptimizerClient {
     };
     w.onerror = e => {
       if (w !== worker) return;
-      // Drop the worker rather than reuse it: posting into a dead one is
-      // silently ignored, which would strand every later request.
+      // A dead worker silently ignores messages, which would strand every later request. The next `run` spawns another.
       const err = new Error(e.message || 'optimizer worker failed');
       worker = null;
       w.terminate();
@@ -62,7 +57,7 @@ export function createOptimizerClient(): OptimizerClient {
 
   return {
     run(input: OptimizerRequestInput): Promise<OptimizerSolution[] | null> {
-      // No respawn after teardown: that would leak a worker past unmount.
+      // Spawning after teardown would leak a worker past unmount.
       if (terminated) return Promise.resolve(null);
       const w = (worker ??= spawn());
       const id = nextId++;
@@ -70,10 +65,8 @@ export function createOptimizerClient(): OptimizerClient {
       const request: OptimizerRequest = { id, args: { ...input, options: optionsToWire(input.options) } };
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject });
-        // A send can fail synchronously (a DataCloneError for an argument structured clone cannot copy).
-        // Nothing reached the worker, so no reply will ever settle this entry: remove it here, or a later
-        // worker crash would reject a promise that has already rejected, and the map would grow by one
-        // stranded entry per failed send.
+        // `postMessage` throws on an argument structured clone cannot copy. No reply will come for this entry, so it is
+        // removed here.
         try {
           w.postMessage(request);
         } catch (e) {
@@ -86,7 +79,7 @@ export function createOptimizerClient(): OptimizerClient {
       terminated = true;
       worker?.terminate();
       worker = null;
-      // Settle rather than drop: a cleared entry strands its awaiting frame.
+      // Clearing an entry without settling it would leave its caller awaiting forever.
       for (const [, entry] of pending) entry.resolve(null);
       pending.clear();
     },

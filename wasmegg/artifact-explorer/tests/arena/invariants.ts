@@ -1,5 +1,5 @@
-// Arena invariant checks: properties a candidate must satisfy without knowing the optimum.
-// Every comparison is a difference of logs, in nats; probability 0 is -Infinity.
+// The arena's invariant checks: properties a plan must have whatever the optimum is. ARENA.md, "What the arena checks",
+// lists them. Probabilities are compared by the difference of their logs, in nats; the log of 0 is -Infinity.
 
 import { ei, spaceshipList } from 'lib';
 import { EFFORT_LAUNCH_PERIOD_SECONDS, EFFORT_LEVELS } from 'lib/mission-optimizer/effort';
@@ -21,6 +21,8 @@ import { calendarFaults } from './calendar';
 import { evaluateAllocationJoint, evaluateAllocationJointFloat } from '../oracle/evaluate';
 import { mulberry32 } from '../oracle/generate';
 
+// Tolerances in nats. Exact: the same problem in another order. Rebuilt: rescaled inputs, or another evaluator's
+// figure. Order: whether one plan beats another.
 const EXACT_NATS = 1e-9;
 const REBUILT_NATS = 1e-6;
 const ORDER_NATS = 1e-6;
@@ -28,7 +30,9 @@ const ORDER_NATS = 1e-6;
 const SHUFFLE_SEEDS = 3;
 const DETERMINISM_REPEATS = 3;
 
+// How many options D2 tries adding.
 const KOPT4_MAX_CANDIDATES = 32;
+// How many launches of one option a D1 or D2 edit removes or adds at most.
 const KOPT_MAX_DELTA = 2;
 
 const lg = (p: number): number => (p > 0 ? Math.log(p) : -Infinity);
@@ -48,8 +52,7 @@ function differs(a: number, b: number, tol: number): boolean {
   return Math.abs(la - lb) > tol;
 }
 
-// The arena's public vocabulary: these ids are written into `results/*.json` and
-// ARENA.md, so the set is added to rather than renumbered. There is no B4.
+// Written into `results/*.json` and cited in ARENA.md, so ids are added and never renumbered. There is no B4.
 export type InvariantId =
   | 'A1-fuel'
   | 'A2-time'
@@ -76,17 +79,12 @@ export type InvariantId =
   | 'M2-projection'
   | 'M3-union'
   | LocalOptimalityId
-  // `kOpt` reports these when it runs out of evaluation budget without finding an
-  // improving move: not a verdict that the plan is locally optimal, just no answer.
+  // The search ran out of evaluations without finding an improvement, which is no verdict.
   | `${LocalOptimalityId}-inconclusive`;
 
-// The only ids `kOpt` is called with, narrowed so its `-inconclusive` suffix stays
-// inside the declared vocabulary instead of widening it to any string.
 export type LocalOptimalityId = 'D1-2opt' | 'D2-4opt';
 
-// A check that throws is reported under its own function name rather than an id
-// (`runChecks` below), and `invariants.spec.ts` hard-fails on the suffix, so the
-// id space has to admit those too.
+// A check that throws is reported under its function name with this suffix, and `invariants.spec.ts` fails on it.
 export type ViolationId = InvariantId | `${string}-threw`;
 
 export interface Violation {
@@ -96,7 +94,7 @@ export interface Violation {
   nats?: number;
 }
 
-// In probability, not percentage: `toFixed(6)` on a percentage bottoms out at 1e-8 probability.
+// The probability below which `toFixed(6)` on a percentage prints zeros.
 const PCT_FIXED_FLOOR = 1e-8;
 const pct = (x: number) => (x < PCT_FIXED_FLOOR ? `${(x * 100).toExponential(3)}%` : `${(x * 100).toFixed(6)}%`);
 const gap = (from: number, to: number) => `${(lg(to) - lg(from)).toFixed(4)} nats`;
@@ -105,8 +103,7 @@ export interface CheckContext {
   planner: Planner;
   inst: ArenaInstance;
   out: Violation[];
-  // What the candidate declares it supports (`contract.ts`). A check that needs something it does not support
-  // records its id in `skipped` instead of running, so the scorecard can say it was skipped rather than passed.
+  // A check that needs a capability the candidate lacks adds its id to `skipped` and does not run.
   can: Capabilities;
   skipped: InvariantId[];
 }
@@ -121,6 +118,7 @@ function reportFlat(c: CheckContext, invariant: InvariantId, detail: string) {
   c.out.push({ invariant, instance: c.inst.label, detail });
 }
 
+// Solves a series of problems, each looser than the one before, and reports every step that lowers the score.
 function monotone(id: InvariantId, c: CheckContext, axis: { label: string; over: SolveOverrides }[]) {
   let prev = -1;
   let prevLabel = '';
@@ -180,11 +178,10 @@ export function checkA9GoldenEggs(c: CheckContext) {
   ]);
 }
 
-// A shorter sleep window only adds launch opportunities, and the last step is today's problem.
 const A10_SLEEP_HOURS = [12, 10, 8, 6, 4, 0];
 
 export function checkA10Sleep(c: CheckContext) {
-  // Every step but the last has a sleep window, so on an instance with an event window each needs both at once.
+  // Every step but the last has a sleep window, so on an instance with a 2x window they need both at once.
   if (!c.can.sleepAware || (c.inst.eventWindowSeconds > 0 && !c.can.windowWithSleepAware)) {
     c.skipped.push('A10-sleep');
     return;
@@ -196,9 +193,8 @@ export function checkA10Sleep(c: CheckContext) {
   );
 }
 
-// More 2x window can only help: a doubled launch legal at offset t stays legal when the window extends past t, and
-// the last step leaves the window nothing to bind on. The axis starts at no window whatever the instance's own,
-// so this covers the window-free path too, and it crosses the horizon.
+// A longer window can only help, since a launch inside the shorter one is inside the longer one too. The series runs
+// from no window to past the horizon, whatever the instance's own window.
 export function checkA11Window(c: CheckContext) {
   if (!c.can.windowAware || (c.inst.sleepSeconds > 0 && !c.can.windowWithSleepAware)) {
     c.skipped.push('A11-window');
@@ -300,7 +296,7 @@ export function checkA6Capacity(c: CheckContext) {
   );
 }
 
-// Doubling from the floor to the game's max of 30, with 29 spliced in so the top pair is one level apart.
+// Doubling up to the game's maximum of 30, with 29 added so that the top pair is one level apart.
 const A7_CRAFTING_LEVELS = [1, 2, 4, 8, 16, 29, 30];
 
 export function checkA7CraftingLevel(c: CheckContext) {
@@ -395,10 +391,8 @@ export function checkB3FuelScale(c: CheckContext) {
   }
 }
 
-// There is no B4 and there never was. The ids are the arena's public vocabulary, so the slot stays
-// vacant rather than renumbering every check `results/*.json` and ARENA.md are written against.
 export function checkB5Determinism(c: CheckContext) {
-  // `fresh` on every call: a cached plan compared against itself reports any planner deterministic.
+  // `fresh`, because a cached plan compared with itself would pass any planner.
   const first = solve(c, { fresh: true });
   const sig = signature(first);
   for (let k = 1; k < DETERMINISM_REPEATS; k++) {
@@ -441,7 +435,7 @@ export function checkC0Contract(c: CheckContext) {
   }
 }
 
-// One broken calendar can break every launch after the first fault; a handful says what is wrong.
+// One misplaced launch can break every one after it, so only the first few faults are listed.
 const CALENDAR_FAULTS_SHOWN = 5;
 
 export function checkC1Feasibility(c: CheckContext) {
@@ -457,10 +451,8 @@ export function checkC1Feasibility(c: CheckContext) {
   const sleepOn = s.day.sleepSeconds > 0;
   const windowOn = (s.day.eventWindowSeconds ?? 0) > 0;
   const calendar = s.result.calendar;
-  // The packer judges the budgets the problem states whenever no calendar stands in for them: an allocation-only
-  // plan, and with a sleep window always. Without sleep a calendar that verifies is itself the arrangement, and a
-  // stricter one than the packer's — it times every launch — so the packer is not asked, and cannot be
-  // inconclusive about a plan that came with one.
+  // Without sleep, a calendar that verifies is itself an arrangement of the plan, and stricter than the packer's
+  // because it times every launch. So the packer runs only without a calendar, or with a sleep window.
   if (sleepOn || calendar === undefined) {
     const nightsPerSlot = s.problem.nightsPerSlot;
     const slotText =
@@ -481,10 +473,7 @@ export function checkC1Feasibility(c: CheckContext) {
       reportFlat(c, 'C1-feasibility', `plan does not pack into ${slotText} (${loadText})`);
     }
   }
-  // With a sleep window or an event window the plan has to say when each launch goes up: real days, and which
-  // doubled launches start inside the window. A candidate that supports the problem shows it by returning its
-  // calendar, which the harness verifies against its own menu and its own statement of the day and the window.
-  // No calendar is then a failure, not a pass. A calendar returned for any other problem is verified too.
+  // A sleep window, a 2x window or a pad constrains when each launch goes up, so a plan without a calendar fails.
   if (calendar === undefined) {
     if (windowOn) reportFlat(c, 'C1-feasibility', 'no calendar returned for a problem with a 2x window');
     else if (s.day.fuelingRate !== undefined) {
@@ -591,9 +580,7 @@ export function checkM3UnionLowerBound(c: CheckContext) {
       part.allocation.forEach((count, idx) => {
         if (!(count > 0)) return;
         const o = part.problem.options[idx];
-        // Sleep and capacity variants of one launch share its ship and target, so they are told apart by nights,
-        // charge and variant too; matching on ship and target alone would move overnight launches onto the
-        // daytime line and doubled launches onto the normal one.
+        // Variants of one launch share its ship and target, so nights, charge and variant have to match as well.
         const k = joint.problem.options.findIndex(
           q =>
             q.ship.missionTypeId === o.ship.missionTypeId &&
@@ -620,6 +607,59 @@ export function checkM3UnionLowerBound(c: CheckContext) {
   }
 }
 
+// One edit to a plan: how many launches to add to each option, or remove when negative. An option may appear twice.
+type Edit = [option: number, change: number][];
+
+// Removes up to `KOPT_MAX_DELTA` launches of one held option and adds up to as many of another.
+function* exchanges(alloc: readonly number[], held: readonly number[], addable: readonly number[]): Generator<Edit> {
+  for (const i of held) {
+    for (let k = 1; k <= Math.min(alloc[i], KOPT_MAX_DELTA); k++) {
+      for (const j of addable) {
+        if (i === j) continue;
+        for (let m = 1; m <= KOPT_MAX_DELTA; m++) {
+          yield [
+            [i, -k],
+            [j, m],
+          ];
+        }
+      }
+    }
+  }
+}
+
+// Two exchanges at once, from two different held options, each adding as many launches as it removes.
+function* doubleExchanges(
+  alloc: readonly number[],
+  held: readonly number[],
+  addable: readonly number[]
+): Generator<Edit> {
+  for (let x = 0; x < held.length; x++) {
+    for (let y = x + 1; y < held.length; y++) {
+      const i1 = held[x];
+      const i2 = held[y];
+      for (const j1 of addable) {
+        for (const j2 of addable) {
+          if (j1 === j2) continue;
+          for (let k1 = 1; k1 <= Math.min(alloc[i1], KOPT_MAX_DELTA); k1++) {
+            for (let k2 = 1; k2 <= Math.min(alloc[i2], KOPT_MAX_DELTA); k2++) {
+              // (j1, j2) and (j2, j1) give the same plan when both exchanges move the same count.
+              if (k1 === k2 && j2 < j1) continue;
+              yield [
+                [i1, -k1],
+                [j1, k1],
+                [i2, -k2],
+                [j2, k2],
+              ];
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// Searches the plan's neighborhood for an edit that improves it by more than `thresholdNats`: single exchanges, and
+// with `arity` 4 double ones as well.
 function kOpt(id: LocalOptimalityId, c: CheckContext, arity: 2 | 4, thresholdNats: number, maxEvals: number) {
   const s = solve(c);
   const alloc = s.allocation;
@@ -632,16 +672,17 @@ function kOpt(id: LocalOptimalityId, c: CheckContext, arity: 2 | 4, thresholdNat
   alloc.forEach((n, i) => n > 0 && held.push(i));
   if (held.length === 0) return;
 
-  const heldShips = new Set(held.map(i => options[i].ship.shipType));
-  const heldTargets = new Set(held.map(i => options[i].targetAfxId));
-  const adjacency = (i: number) =>
-    (heldShips.has(options[i].ship.shipType) ? 1 : 0) + (heldTargets.has(options[i].targetAfxId) ? 1 : 0);
   let addable: number[];
   if (arity === 2) {
     addable = options
       .map((_, i) => i)
       .filter(i => alloc[i] > 0 || options[i].targetAfxId !== ei.ArtifactSpec.Name.UNKNOWN);
   } else {
+    // The held options first, then those sharing both a ship and a target with the plan, then those sharing one.
+    const heldShips = new Set(held.map(i => options[i].ship.shipType));
+    const heldTargets = new Set(held.map(i => options[i].targetAfxId));
+    const adjacency = (i: number) =>
+      (heldShips.has(options[i].ship.shipType) ? 1 : 0) + (heldTargets.has(options[i].targetAfxId) ? 1 : 0);
     addable = options
       .map((_, i) => i)
       .filter(i => alloc[i] > 0 || adjacency(i) > 0)
@@ -651,80 +692,35 @@ function kOpt(id: LocalOptimalityId, c: CheckContext, arity: 2 | 4, thresholdNat
 
   let evals = 0;
   let exhausted = false;
-  let best = { p: evaluateAllocationJointFloat(oracleInst, alloc), alloc, detail: '' };
-  const describe = (moves: [number, number][]) =>
-    moves
+  let best: { p: number; alloc: number[]; edit: Edit | null } = {
+    p: evaluateAllocationJointFloat(oracleInst, alloc),
+    alloc,
+    edit: null,
+  };
+  const search = (edits: Iterable<Edit>) => {
+    for (const edit of edits) {
+      if (evals >= maxEvals) {
+        exhausted = true;
+        return;
+      }
+      // Counted before the feasibility test, which runs the full packing search and is most of the cost.
+      evals++;
+      const a = alloc.slice();
+      for (const [i, change] of edit) a[i] += change;
+      if (!feasible(s.problem, a)) continue;
+      const p = evaluateAllocationJointFloat(oracleInst, a);
+      if (improved(best.p, p, thresholdNats)) best = { p, alloc: a, edit };
+    }
+  };
+  search(exchanges(alloc, held, addable));
+  if (arity === 4 && !exhausted) search(doubleExchanges(alloc, held, addable));
+
+  if (best.edit) {
+    const exact = evaluateAllocationJoint(oracleInst, best.alloc).jointProbability;
+    const moves = best.edit
       .map(([i, d]) => `${d > 0 ? '+' : ''}${d} ${options[i].ship.name}->${options[i].target ?? 'untargeted'}`)
       .join(', ');
-
-  const tryAlloc = (a: number[], moves: [number, number][]) => {
-    if (evals >= maxEvals) {
-      exhausted = true;
-      return;
-    }
-    // Charged before the feasibility test, not after: `feasible` runs the full packing search, so
-    // charging only the candidates that pass leaves `maxEvals` bounding nothing.
-    evals++;
-    if (!feasible(s.problem, a)) return;
-    const p = evaluateAllocationJointFloat(oracleInst, a);
-    if (improved(best.p, p, thresholdNats)) best = { p, alloc: a, detail: describe(moves) };
-  };
-
-  // `exhausted` has to unwind every level; `tryAlloc` setting it is not enough on its own.
-  pairs: for (const i of held) {
-    for (let k = 1; k <= Math.min(alloc[i], KOPT_MAX_DELTA); k++) {
-      for (const j of addable) {
-        if (i === j) continue;
-        for (let m = 1; m <= KOPT_MAX_DELTA; m++) {
-          const a = alloc.slice();
-          a[i] -= k;
-          a[j] += m;
-          tryAlloc(a, [
-            [i, -k],
-            [j, m],
-          ]);
-          if (exhausted) break pairs;
-        }
-      }
-    }
-  }
-
-  if (arity === 4 && !exhausted) {
-    quads: for (let x = 0; x < held.length; x++) {
-      for (let y = x + 1; y < held.length; y++) {
-        const i1 = held[x];
-        const i2 = held[y];
-        for (const j1 of addable) {
-          for (const j2 of addable) {
-            if (j1 === j2) continue;
-            for (let k1 = 1; k1 <= Math.min(alloc[i1], KOPT_MAX_DELTA); k1++) {
-              for (let k2 = 1; k2 <= Math.min(alloc[i2], KOPT_MAX_DELTA); k2++) {
-                // (j1, j2) and (j2, j1) build the same allocation when the two exchanges move the same count.
-                if (k1 === k2 && j2 < j1) continue;
-                const a = alloc.slice();
-                a[i1] -= k1;
-                a[i2] -= k2;
-                a[j1] += k1;
-                a[j2] += k2;
-                if (a[i1] < 0 || a[i2] < 0) continue;
-                tryAlloc(a, [
-                  [i1, -k1],
-                  [j1, k1],
-                  [i2, -k2],
-                  [j2, k2],
-                ]);
-                if (exhausted) break quads;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  if (best.detail) {
-    const exact = evaluateAllocationJoint(oracleInst, best.alloc).jointProbability;
-    report(c, id, base, exact, `${best.detail} improves ${pct(base)} to ${pct(exact)} (${gap(base, exact)})`);
+    report(c, id, base, exact, `${moves} improves ${pct(base)} to ${pct(exact)} (${gap(base, exact)})`);
   } else if (exhausted) {
     reportFlat(
       c,
@@ -735,7 +731,7 @@ function kOpt(id: LocalOptimalityId, c: CheckContext, arity: 2 | 4, thresholdNat
 }
 
 export function checkD1LocalOptimality(c: CheckContext) {
-  // 1e-3 nats ~ 0.1% relative.
+  // 1e-3 nats is about 0.1% of the joint probability.
   kOpt('D1-2opt', c, 2, 1e-3, 20_000);
 }
 
@@ -774,7 +770,7 @@ export const DEEP_CHECKS: Check[] = [checkD1LocalOptimality, checkD2DeepLocalOpt
 
 export interface CheckRun {
   violations: Violation[];
-  // Checks that did not run because the candidate does not declare support for what they need.
+  // Checks that needed a capability the candidate lacks.
   skipped: InvariantId[];
 }
 

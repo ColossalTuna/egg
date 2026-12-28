@@ -1,6 +1,6 @@
-// The display views the solution card and the ascension planner's panel read off a solution: the totals, the
-// legendary sources and the per-slot timeline. Hand-built solutions pin the layout rules; real solves check the
-// one property the card leans on, that the timeline and the totals count the same launches.
+// The views of a solution that the card and the ascension planner's panel show: the totals, the legendary sources and
+// the timeline of each slot. Hand-built solutions test the layout rules. Real solves check that the timeline and the
+// totals count the same launches.
 
 import { describe, it, expect } from 'vitest';
 import { ei, MissionType } from 'lib';
@@ -14,9 +14,9 @@ import {
   type TimelineLaunchRow,
   type TimelineRow,
 } from 'lib/mission-optimizer';
-import { optimizeFull } from 'lib/mission-optimizer/optimizer-core';
+import { optimizeFull, type OptimizeArgs } from 'lib/mission-optimizer/optimizer-core';
 import type { CapacityVariant, LaunchSolution, OptimizerSolution, SlotLaunch } from 'lib/mission-optimizer/types';
-import { lt1, lt2, makeNode, makeOpt, makeSolution } from './spec-helpers';
+import { lt1, lt2, makeChoice, makeNode, makeOpt, makeSolution } from './spec-helpers';
 
 const Ship = ei.MissionInfo.Spaceship;
 const Duration = ei.MissionInfo.DurationType;
@@ -27,24 +27,23 @@ const DAY = 24 * H;
 function choice(
   ship: ei.MissionInfo.Spaceship,
   count: number,
-  extra: { variant?: CapacityVariant; nights?: number; target?: ei.ArtifactSpec.Name; legendary?: number } = {}
+  {
+    target = Name.UNKNOWN,
+    legendary,
+    ...split
+  }: { variant?: CapacityVariant; nights?: number; target?: ei.ArtifactSpec.Name; legendary?: number } = {}
 ): LaunchSolution {
-  return {
+  return makeChoice({
     ship: new MissionType(ship, Duration.SHORT),
-    actualFuel: 0,
-    actualFuelByEgg: new Map(),
     actualTime: H,
-    ...(extra.nights !== undefined && { nights: extra.nights }),
-    ...(extra.variant !== undefined && { variant: extra.variant }),
-    target: '',
-    targetAfxId: extra.target ?? Name.UNKNOWN,
+    targetAfxId: target,
     numShipsLaunched: count,
-    supplyVector: new Map(),
-    legendarySupplyVector: new Map(extra.legendary ? [['A', extra.legendary]] : []),
-  };
+    legendarySupplyVector: new Map(legendary ? [['A', legendary]] : []),
+    ...split,
+  });
 }
 
-// One slot's launches as `[choice, launchAt]`.
+// One slot of hour-long launches, each given as `[choice, launchAt]`.
 const slot = (...launches: [number, number][]) => {
   const list: SlotLaunch[] = launches.map(([c, launchAt]) => ({ choice: c, launchAt }));
   const last = list[list.length - 1];
@@ -59,8 +58,7 @@ const shape = (rows: TimelineRow[]) =>
       : `ends ${r.at}`
   );
 
-// What the timeline counts of each line of the totals (mission, target, overnight, capacity), next to what the
-// totals count: the card shows both, and they must agree.
+// Launches per line of the totals (mission, target, overnight, capacity), as the timeline and the totals count them.
 const lineOf = (c: { ship: MissionType; targetAfxId: number }, overnight: boolean | undefined, doubled: boolean) =>
   `${c.ship.shipType}|${c.ship.durationType}|${c.targetAfxId}|${overnight ?? false}|${doubled}`;
 function counts(solution: OptimizerSolution) {
@@ -105,14 +103,14 @@ describe('launchTotals', () => {
     ]);
   });
 
-  it('does not tell a one-night launch from a two-night one: both are one overnight line', () => {
+  it('puts one-night and two-night launches on one overnight line', () => {
     const solution = makeSolution({
       choiceHistory: [choice(Ship.CHICKEN_ONE, 3, { nights: 1 }), choice(Ship.CHICKEN_ONE, 2, { nights: 2 })],
     });
     expect(launchTotals(solution).map(l => [l.numShipsLaunched, l.overnight])).toEqual([[5, true]]);
   });
 
-  it('sorts doubled before 1x, then by ship, duration and target, awake before overnight', () => {
+  it('sorts awake before overnight, then doubled before 1x, then by ship, duration and target', () => {
     const withDuration = (c: LaunchSolution, duration: ei.MissionInfo.DurationType): LaunchSolution => ({
       ...c,
       ship: new MissionType(c.ship.shipType, duration),
@@ -146,11 +144,11 @@ describe('launchTotals', () => {
       ['awake', '1x', 'HENERPRISE', 'SHORT', Name.UNKNOWN],
       ['night', '1x', 'HENERPRISE', 'SHORT', Name.UNKNOWN],
     ]);
-    // A function of the plan, not of the order the solver emitted its choices in.
+    // Whatever order the solver lists its choices in.
     expect(order({ ...solution, choiceHistory: [...solution.choiceHistory].reverse() })).toEqual(order(solution));
   });
 
-  it('totals across overnight when asked, keeping capacity apart', () => {
+  it('adds daytime and overnight launches together when asked, but not 1x and 2x', () => {
     const solution = makeSolution({
       choiceHistory: [
         choice(Ship.CHICKEN_ONE, 1, { nights: 1, variant: 'event' }),
@@ -158,7 +156,6 @@ describe('launchTotals', () => {
         choice(Ship.CHICKEN_ONE, 2, { nights: 0, variant: 'overhang' }),
       ],
     });
-    // Doubled first, as in every list.
     expect(launchTotals(solution, { byOvernight: false })).toEqual([
       expect.objectContaining({ numShipsLaunched: 3, doubled: true }),
       expect.objectContaining({ numShipsLaunched: 4, doubled: false }),
@@ -190,7 +187,7 @@ describe('computeMissionLegendaryRows', () => {
     expect(rows[1].legendaryDrops).toBeCloseTo(0.06, 12);
   });
 
-  it('still folds daytime and overnight launches of a mission into one source', () => {
+  it('folds daytime and overnight launches of a mission into one source', () => {
     const solution = makeSolution({
       choiceHistory: [
         choice(Ship.CHICKEN_ONE, 2, { nights: 0, legendary: 0.01 }),
@@ -207,11 +204,11 @@ describe('planTimeline', () => {
       choiceHistory: [choice(Ship.CHICKEN_ONE, 3), choice(Ship.CHICKEN_NINE, 1)],
       slots: [slot([0, 0], [0, H], [1, 2 * H], [0, 3 * H])],
     });
-    // The third launch of entry 0 is not next to the others, so it is its own line.
+    // The third launch of entry 0 is not next to the others.
     expect(shape(planTimeline(solution).slots[0].rows)).toEqual(['2x@0', `1x@${2 * H}`, `1x@${3 * H}`]);
   });
 
-  it('puts the window divider before the first launch after it, and under a slot that never leaves it', () => {
+  it("puts the window's end before the first launch after it, or last when no launch follows", () => {
     const solution = makeSolution({
       eventWindowSeconds: 2 * H,
       choiceHistory: [
@@ -221,7 +218,7 @@ describe('planTimeline', () => {
       slots: [slot([0, 0], [0, H], [0, 2 * H], [1, 3 * H], [1, 4 * H]), slot()],
     });
     const timeline = planTimeline(solution);
-    // A launch exactly at the window's end is still inside it.
+    // The third launch is exactly at the window's end, which is still inside it.
     expect(shape(timeline.slots[0].rows)).toEqual([`3x@0 2x`, `ends ${2 * H}`, `2x@${3 * H}`]);
     expect(timeline.slots[1].rows).toEqual([]);
 
@@ -233,7 +230,7 @@ describe('planTimeline', () => {
     expect(shape(planTimeline(inside).slots[0].rows)).toEqual(['2x@0 2x', `ends ${10 * H}`]);
   });
 
-  // `event` and `overhang` exist for the solver; the player flies the last doubled launch like any other.
+  // Only the solver needs to tell `event` from `overhang`.
   it("runs a doubled launch's event and overhang variants together, as the totals do", () => {
     const solution = makeSolution({
       eventWindowSeconds: 5 * H,
@@ -260,7 +257,7 @@ describe('planTimeline', () => {
     expect(shape(planTimeline(solution).slots[0].rows)).toEqual(['2x@0 2x', `1x@${2 * H}`, `ends ${5 * H}`]);
   });
 
-  it('lists every launch of every day, with no heading and no fold, and the T+ times alone say which day it is', () => {
+  it('lists the launches of every day, even when the days are alike', () => {
     const day = (d: number): [number, number][] => [
       [0, d * DAY],
       [0, d * DAY + H],
@@ -269,7 +266,7 @@ describe('planTimeline', () => {
     const solution = makeSolution({
       sleepSeconds: 8 * H,
       choiceHistory: [choice(Ship.CHICKEN_ONE, 9, { nights: 0 }), choice(Ship.CHICKEN_NINE, 4, { nights: 1 })],
-      // Days 0-2 alike, then a different day 3, and day 5 like the first ones.
+      // Days 0, 1, 2 and 5 are alike, and day 3 is different.
       slots: [
         slot(...day(0), ...day(1), ...day(2), [0, 3 * DAY], [0, 5 * DAY], [0, 5 * DAY + H], [1, 5 * DAY + 15 * H]),
       ],
@@ -290,8 +287,7 @@ describe('planTimeline', () => {
     expectCountsAgree(solution);
   });
 
-  it('never merges a run across a day boundary on a sleep plan, but does without sleep', () => {
-    // The same mission launched at the end of one day and the start of the next, back to back in the slot.
+  it('merges a run across a day boundary only without sleep', () => {
     const launches: [number, number][] = [
       [0, 14 * H],
       [0, 15 * H],
@@ -313,8 +309,8 @@ describe('planTimeline', () => {
     expect(shape(planTimeline(awake).slots[0].rows)).toEqual([`4x@${14 * H}`]);
   });
 
-  it('lists a quiet day or a long routine launch by launch rather than folding it', () => {
-    // Two launches, a quiet day and one overnight launch, four times over: nothing folds, every launch is a row.
+  it('lists a repeated routine with quiet days in full', () => {
+    // Two launches, a quiet day and one overnight launch, four times over.
     const routine = (d: number): [number, number][] => [
       [0, d * DAY],
       [0, d * DAY + 2 * H],
@@ -334,9 +330,9 @@ describe('planTimeline', () => {
     expectCountsAgree(solution);
   });
 
-  it('marks a launch overnight by the nights the calendar flies it through, not by its variant', () => {
-    // Entry 0 was budgeted as an overnight variant but the calendar flies it in the morning, back the same day;
-    // entry 1 was budgeted as a daytime launch but goes up before bed and lands in the night.
+  it('marks a launch overnight by the nights in the calendar, whatever its variant', () => {
+    // Entry 0 is an overnight variant that the calendar flies in the morning. Entry 1 is a daytime variant that it
+    // flies before bed.
     const solution = makeSolution({
       sleepSeconds: 8 * H,
       choiceHistory: [choice(Ship.CHICKEN_ONE, 1, { nights: 1 }), choice(Ship.CHICKEN_NINE, 1, { nights: 0 })],
@@ -379,7 +375,7 @@ describe('planTimeline', () => {
     expectCountsAgree(solution);
   });
 
-  it('puts a divider that falls between two days between them, and merges no run across it', () => {
+  it("puts a window's end that falls between two days between them, and merges no run across it", () => {
     const solution = makeSolution({
       sleepSeconds: 8 * H,
       eventWindowSeconds: 20 * H,
@@ -392,7 +388,7 @@ describe('planTimeline', () => {
     expect(shape(planTimeline(solution).slots[0].rows)).toEqual(['2x@0 2x', `ends ${20 * H}`, `2x@${DAY}`]);
   });
 
-  it('follows its entries to where finalizeSolutions sorts them', () => {
+  it('names the right missions after finalizeSolutions sorts the entries', () => {
     const solution = makeSolution({
       choiceHistory: [choice(Ship.HENERPRISE, 1), choice(Ship.CHICKEN_ONE, 2)],
       slots: [slot([0, 0], [1, H], [1, 2 * H])],
@@ -407,7 +403,6 @@ describe('planTimeline', () => {
   });
 });
 
-// The same views off a real solve, so the calendar's indices and the entries they name are the solver's.
 describe('the timeline of a solved plan', () => {
   // Real ids, because `finalizeSolutions` names every dropped item.
   const dag = () =>
@@ -420,7 +415,7 @@ describe('the timeline of a solved plan', () => {
     makeOpt(1, 3 * H, [[lt1, 4]], [], Name.TUNGSTEN_ANKH),
     makeOpt(1, 10 * H, [[lt1, 15]], [], Name.PUZZLE_CUBE),
   ];
-  const solve = async (extra: { sleepSeconds?: number; eventWindowSeconds?: number }, horizon: number) =>
+  const solve = async (horizon: number, over: Partial<OptimizeArgs> = {}) =>
     finalizeSolutions(
       [
         await optimizeFull({
@@ -430,7 +425,7 @@ describe('the timeline of a solved plan', () => {
           fuelCapacity: 1000,
           timeCapacityPerSlot: horizon,
           ownedStock: new Map(),
-          ...extra,
+          ...over,
         }),
       ],
       dag()
@@ -444,8 +439,8 @@ describe('the timeline of a solved plan', () => {
     expect(slotLaunches).toBe(totalLaunches);
   };
 
-  it('gives the card one row per target it was solved for', async () => {
-    const solution = await solve({}, 2 * DAY);
+  it('has one row per target', async () => {
+    const solution = await solve(2 * DAY);
     const { targets, planCost } = solutionView(solution, null);
     expect(targets.map(t => [t.nodeId, t.name])).toEqual([[lt2, 'Lunar totem']]);
     const [target] = targets;
@@ -456,16 +451,15 @@ describe('the timeline of a solved plan', () => {
     expect(planCost.total).toBeGreaterThanOrEqual(0);
   });
 
-  it('counts what the totals count, around the clock', async () => {
-    const solution = await solve({}, 2 * DAY);
+  it('counts the same launches as the totals, around the clock', async () => {
+    const solution = await solve(2 * DAY);
     expect(solution.choiceHistory.length).toBeGreaterThan(0);
     consistent(solution);
   });
 
-  it('counts what the totals count with a sleep window, and lists every launch', async () => {
-    const solution = await solve({ sleepSeconds: 8 * H }, 3 * DAY);
+  it('counts the same launches as the totals with a sleep window, and lists every launch', async () => {
+    const solution = await solve(3 * DAY, { sleepSeconds: 8 * H });
     consistent(solution);
-    // Nothing folds: a row is a run of launches within one day, so the rows hold exactly the calendar's launches.
     const timeline = planTimeline(solution);
     timeline.slots.forEach((s, k) => {
       expect(s.rows.every(r => r.kind === 'launch')).toBe(true);
@@ -476,30 +470,18 @@ describe('the timeline of a solved plan', () => {
     });
   });
 
-  // Review repro: 30-hour ships and 8 hours of sleep over ten days, where the ships go up at a different time of
-  // day from one day to the next. Every launch is listed at the time the calendar flies it, none stands in for
-  // another, and no run spans a day.
-  it('lists each launch at the time the calendar flies it, over ten days of long ships', async () => {
-    const solution = finalizeSolutions(
-      [
-        await optimizeFull({
-          options: [makeOpt(1, 30 * H, [[lt1, 1]], [], Name.LUNAR_TOTEM)],
-          recipeDag: dag(),
-          desiredArtifactNodeIds: [lt2],
-          fuelCapacity: 1000,
-          timeCapacityPerSlot: 10 * DAY,
-          sleepSeconds: 8 * H,
-          ownedStock: new Map(),
-        }),
-      ],
-      dag()
-    )[0];
+  // With 30-hour ships and 8 hours of sleep, the launch times differ from one day to the next.
+  it('lists each launch at its time in the calendar over ten days of long ships', async () => {
+    const solution = await solve(10 * DAY, {
+      options: [makeOpt(1, 30 * H, [[lt1, 1]], [], Name.LUNAR_TOTEM)],
+      sleepSeconds: 8 * H,
+    });
     consistent(solution);
     const timeline = planTimeline(solution);
     timeline.slots.forEach((s, k) => {
       const launches = solution.slots![k].launches;
-      // Each row is a run of consecutive launches from one day: it starts at a launch's time, and the launches that
-      // follow it in the calendar, as many as it counts, are all in the same day.
+      // Each row stands for the next `count` launches of the calendar. It has the time of the first, and all of them
+      // are on the same day.
       let at = 0;
       for (const row of launchRows(s.rows)) {
         expect(launches[at].launchAt).toBe(row.launchAt);
@@ -511,25 +493,15 @@ describe('the timeline of a solved plan', () => {
     });
   });
 
-  // Review repro: 10.8-hour daytime ships over ten days with 8 hours of sleep. Re-timing sends some of them up in
-  // the afternoon to land in the night, so the variant's night count (0) is not what the player flies.
-  it('shows each launch overnight exactly when it is in the air at bedtime, and frees a slot only awake', async () => {
+  // Re-timing sends some of these 10.8-hour ships up in the afternoon to land in the night, although their variant has
+  // no nights.
+  it('marks a launch overnight exactly when it is in the air at bedtime, and frees every slot while awake', async () => {
     const flight = 10.8 * H;
     const sleep = 8 * H;
-    const solution = finalizeSolutions(
-      [
-        await optimizeFull({
-          options: [makeOpt(1, flight, [[lt1, 1]], [], Name.LUNAR_TOTEM)],
-          recipeDag: dag(),
-          desiredArtifactNodeIds: [lt2],
-          fuelCapacity: 1000,
-          timeCapacityPerSlot: 10 * DAY,
-          sleepSeconds: sleep,
-          ownedStock: new Map(),
-        }),
-      ],
-      dag()
-    )[0];
+    const solution = await solve(10 * DAY, {
+      options: [makeOpt(1, flight, [[lt1, 1]], [], Name.LUNAR_TOTEM)],
+      sleepSeconds: sleep,
+    });
     consistent(solution);
     const bedtime = DAY - sleep;
     const inAirAtBedtime = (at: number) => {
@@ -551,9 +523,9 @@ describe('the timeline of a solved plan', () => {
       for (const row of launchRows(s.rows)) expect(row.overnight).toBe(inAirAtBedtime(row.launchAt));
   });
 
-  it('counts what the totals count with an event window, and doubles only inside it', async () => {
+  it('counts the same launches as the totals with an event window, and doubles only inside it', async () => {
     const W = 5 * H;
-    const solution = await solve({ eventWindowSeconds: W }, DAY);
+    const solution = await solve(DAY, { eventWindowSeconds: W });
     consistent(solution);
     const launches = solution.slots!.flatMap(s => s.launches);
     const doubled = launches.filter(l => isDoubled(solution.choiceHistory[l.choice]));

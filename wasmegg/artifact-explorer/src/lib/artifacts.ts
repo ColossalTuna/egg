@@ -1,4 +1,4 @@
-import { AfxTier, allPossibleTiers, ei, getArtifactTierProps } from 'lib';
+import { AfxTier, ei, getArtifactTierProps } from 'lib';
 import Name = ei.ArtifactSpec.Name;
 import Level = ei.ArtifactSpec.Level;
 import Rarity = ei.ArtifactSpec.Rarity;
@@ -29,7 +29,6 @@ export function cmpArtifacts(a1: ArtifactLike, a2: ArtifactLike): number {
   return a1.afx_rarity - a2.afx_rarity;
 }
 
-export const artifactTiers = allPossibleTiers.sort(cmpArtifactTiers);
 export const artifacts = eiafxConfig.artifactParameters
   .map(params => ({
     ...newArtifact(getArtifactTierProps(Name[params.spec.name], Level[params.spec.level]), Rarity[params.spec.rarity]),

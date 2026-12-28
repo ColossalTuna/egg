@@ -1,7 +1,15 @@
-// The mission-plan pipeline: option filtering, objective evaluation, and the assembly of a renderable
-// solution around whatever plan the planner (`./solver/`) returned. See OPTIMIZER.md for the objective.
+// The mission-plan pipeline: states a request as the solver's problem, solves it, and reports the plan as an
+// `OptimizerSolution`. See OPTIMIZER.md for the objective.
 
-import type { CraftBudget, LaunchOption, LaunchSolution, OptimizerSolution, RecipeDAG, SlotSummary } from './types';
+import type {
+  CraftBudget,
+  LaunchOption,
+  LaunchSolution,
+  OptimizerSolution,
+  RecipeDAG,
+  SlotSummary,
+  TargetProbability,
+} from './types';
 import { ei } from '../index';
 import { craftsToProbability } from './objective';
 import { capacityVariants, eventWindowSecondsOf } from './capacity';
@@ -14,135 +22,230 @@ import {
   normalizeProblem,
   type CalendarLaunch,
   type CraftSplitReport,
-  type PlanProblem,
+  type NormalizedProblem,
 } from './solver/types';
+import { VERIFY_TOL_SECONDS } from './solver/verify';
 
-// Below this, a mission's duration counts as zero — the only quantity it's compared against.
+// A charge of this many seconds or fewer counts as none.
 const ZERO_TOL = 1e-9;
 
-// `actualTime` is `max(rawTime, launchPeriodSeconds)`, and `Math.max` with a NaN period is NaN, which the
-// menu filter below would drop silently, emptying the plan. A NaN period imposes no floor, so the option
-// keeps its unfloored duration. An option whose raw duration is itself not finite is left as it is and the
-// filter drops it: there is no duration to fall back to.
-function withFiniteFloor(o: LaunchOption): LaunchOption {
-  return Number.isNaN(o.actualTime) && Number.isFinite(o.rawTime) ? { ...o, actualTime: o.rawTime } : o;
-}
-
-// Three mission slots, as the game gives. Exported because it is a property of the game rather than of the solver.
+// The game's mission slots.
 export const NUM_SLOTS = 3;
 
-// The budgets below obey `solver/types.ts`'s one rule: absent means no limit, a present one is a
-// finite non-negative number, and `normalizeProblem` holds every caller to it.
+// Every budget here is absent for no limit, or a finite non-negative number. `normalizeProblem` says how a malformed
+// one is read.
 export interface OptimizeArgs {
+  // The menu as `enumerateLaunchOptions` makes it. `optimizeFull` adds the sleep and event variants.
   options: LaunchOption[];
   recipeDag: RecipeDAG;
   desiredArtifactNodeIds: string[];
   fuelCapacity: number;
-  // Per-egg budgets from the player's tank. When present these replace `fuelCapacity`:
-  // the plan is limited by the fuel actually stocked, egg by egg, rather than by how
-  // much the tank could hold.
+  // The fuel stocked in the player's tank, egg by egg. Present, it replaces `fuelCapacity`.
   fuelByEggCapacity?: Map<ei.Egg, number>;
-  // The wall-clock horizon of each slot, whether or not the player sleeps: with a sleep window it is
-  // `optimizeFull` that splits it into waking seconds and nights, so every caller keeps saying how long the
-  // plan may run rather than how much of that is launchable.
+  // Wall-clock seconds each slot may run, nights included.
   timeCapacityPerSlot: number;
-  // Seconds a day the player cannot launch. Absent or 0 plans around the clock.
-  // Present, the menu is split into daytime and overnight variants and only a plan laid out on real days is
-  // returned (`solver/SPEC.md` sections 9 and 10).
+  // Seconds a day the player sleeps and cannot launch. Absent or 0: the plan runs around the clock.
   sleepSeconds?: number;
-  // Seconds since the player last woke up, now: the plan starts that far into a waking day of the regular schedule
-  // `sleepSeconds` sets, so the first waking window has that much less left, and every later day is a whole one
-  // (`solver/SPEC.md` section 17). Absent or 0 starts the plan at wake-up, as it always did; ignored without
-  // `sleepSeconds`. Past the waking window the player is up in the night, only to launch: each slot may send one
-  // ship at T+0, and the next launches wait for the wake-up `86400 - wakeOffsetSeconds` in (`startVariants`). A
-  // day or more is not a regular schedule and reads as 0 (`wakeOffsetSecondsOf`).
+  // Seconds since the player last woke, at the plan's start (`solver/SPEC.md` section 17). Absent, 0, or a day or more:
+  // the plan starts at wake-up. Ignored without `sleepSeconds`.
   wakeOffsetSeconds?: number;
-  // Seconds of a 2x mission capacity event left, starting now. Absent or 0 is no event. Present, the
-  // menu gains the doubled variants (`capacity.ts`), capped at `MAX_DOUBLE_CAPACITY_SECONDS`, and the window
-  // rows hold them inside it (`solver/SPEC.md` section 11). The caller passes the menu as enumerated; it never
-  // enumerates against the window itself. Combines with `sleepSeconds`, the window then counting nights too
-  // (`solver/SPEC.md` section 13).
+  // Seconds left of a 2x mission capacity event, starting now and capped at `MAX_DOUBLE_CAPACITY_SECONDS`. No event if
+  // absent or 0.
   eventWindowSeconds?: number;
-  // Eggs a second the game's one fueling pad moves into a ship, for every slot: each launch is fuelled there first,
-  // one ship at a time, for `actualFuel / fuelingRate` seconds, so launches the plan would send together are spaced
-  // out (`solver/SPEC.md` section 18). Both apps pass `fuelingRateOfLevel` of the tank level (`fueling.ts`). Absent fuels
-  // every launch in no time, the plan without the pad exactly.
+  // Eggs a second the game's one fueling pad moves into a ship, from `fuelingRateOfLevel` (`solver/SPEC.md` section
+  // 18). Absent: fueling takes no time.
   fuelingRate?: number;
   ownedStock: Map<string, number>;
-  // Golden egg cap on the plan's crafts, or absent for no cap. It has to reach both the MILP and the
-  // judge's craft LP, or the cap does not bind on the craft counts the card actually prints.
+  // What the plan's crafts may cost together, in golden eggs.
   craftBudget?: CraftBudget;
-  // The gems every launch of the plan may cost together, or absent for no cap. Passed through to the
-  // solve unchanged; `normalizeProblem` holds it to the budget rule (see `solver/types.ts`). A ship that
-  // costs more than the whole budget cannot be launched once, so the model drops it on its own.
+  // What the plan's launches may cost together, in gems.
   gemBudget?: number;
 }
 
-interface Assembly {
-  options: LaunchOption[];
-  recipeDag: RecipeDAG;
-  targets: string[];
-  ownedStock: Map<string, number>;
+export async function optimizeFull(args: OptimizeArgs): Promise<OptimizerSolution> {
+  const problem = planProblemOf(args);
+  const solve = await loadHighs();
+  // `report` returns the craft split the plan was judged on, so the card prints those counts.
+  const { allocation, craftSplit, calendar } = solveWith(problem, solve, DEFAULT_TUNING, { report: true });
+  // `PlanResult.calendar` is optional only for the arena's sake: `solveWith` returns one with every plan.
+  if (!calendar) throw new Error('optimizer: a plan came back without a calendar');
+  return solutionOf(problem, allocation, calendar, craftSplit);
 }
 
-// Slack on reading a launch time against a bedtime or a wake-up: the solver's verifier's own microsecond.
-const CLOCK_TOL = 1e-6;
+// ---------------------------------------------------------------------------
+// The request as the solver's problem
+// ---------------------------------------------------------------------------
 
-// The sleep windows a ship launched at `launchAt` is in the air for: the bedtimes from its launch up to, not
-// including, its landing `flightSeconds` later. A ship sent up at bedtime is one; one that lands as the player
-// goes to bed is not. This is what the player sees, and it can differ from the night count of the variant the
-// solver budgeted the launch as: a re-timed or folded launch can land a night early, and a daytime one can go up
-// before bed and land in the night (`solver/SPEC.md` section 14). Bedtimes fall on the regular day, `wakeOffset`
-// seconds ahead of the plan's clock (section 17). A ship that goes up asleep, which only a launch at T+0 in the
-// night the plan starts in does, is in the air through that night too, however soon it lands: the player sends it
-// on the way back to sleep, and it is out while they are.
-export function nightsFlown(launchAt: number, flightSeconds: number, sleepSeconds: number, wakeOffset = 0): number {
-  if (!(sleepSeconds > 0)) return 0;
-  const bedtime = DAY_SECONDS - sleepSeconds;
-  const at = launchAt + wakeOffset;
-  const first = Math.ceil((at - CLOCK_TOL - bedtime) / DAY_SECONDS);
-  const last = Math.ceil((at + flightSeconds - CLOCK_TOL - bedtime) / DAY_SECONDS) - 1;
-  // Read as the verifier reads it, so a time a hair under a wake-up counts as the wake-up.
-  const asleep =
-    at - Math.floor((at + CLOCK_TOL) / DAY_SECONDS) * DAY_SECONDS > bedtime + CLOCK_TOL && flightSeconds > 0 ? 1 : 0;
-  return asleep + Math.max(0, last - first + 1);
+// The sleep window splits the horizon into waking seconds and nights per slot, and sleep and the event each expand
+// the menu into variants (`sleep.ts`, `capacity.ts`). An option that cannot fly even once is dropped.
+function planProblemOf(args: OptimizeArgs): NormalizedProblem {
+  const { timeCapacityPerSlot: horizonSeconds, fuelByEggCapacity, fuelingRate, gemBudget } = args;
+  const sleepSeconds = sleepSecondsOf(args.sleepSeconds);
+  const wakeOffsetSeconds = wakeOffsetSecondsOf(args.wakeOffsetSeconds, sleepSeconds);
+  const eventWindowSeconds = eventWindowSecondsOf(args.eventWindowSeconds);
+
+  const menu = args.options.map(withFiniteFloor);
+  const sleepMenu = [
+    ...sleepVariants(menu, sleepSeconds),
+    ...startVariants(menu, sleepSeconds, wakeOffsetSeconds, horizonSeconds),
+  ];
+  const capacity = sleepSeconds > 0 ? sleepCapacity(horizonSeconds, sleepSeconds, wakeOffsetSeconds) : undefined;
+
+  const problem = normalizeProblem({
+    // Doubling comes second, so a doubled launch keeps its sleep variant's nights and waking seconds.
+    options: capacityVariants(sleepMenu, eventWindowSeconds),
+    dag: args.recipeDag,
+    targets: args.desiredArtifactNodeIds,
+    fuelCapacity: args.fuelCapacity,
+    fuelAxes: fuelByEggCapacity && [...fuelByEggCapacity].map(([egg, capacity]) => ({ egg, capacity })),
+    timeCapacityPerSlot: capacity ? capacity.wakingSecondsPerSlot : horizonSeconds,
+    ...(capacity && {
+      nightsPerSlot: capacity.nightsPerSlot,
+      sleep: { sleepSeconds, horizonSeconds, ...(wakeOffsetSeconds > 0 && { wakeOffsetSeconds }) },
+    }),
+    ...(eventWindowSeconds > 0 && { eventWindowSeconds }),
+    ...(fuelingRate !== undefined && { fuelingRate }),
+    slots: NUM_SLOTS,
+    ownedStock: args.ownedStock,
+    craftBudget: args.craftBudget,
+    ...(gemBudget !== undefined && { gemBudget }),
+  });
+  return { ...problem, options: problem.options.filter(option => canFlyOnce(option, problem)) };
 }
 
-// The first instant at or after `t` the player is awake: `t` itself, or the next wake-up when `t` is in a night.
-// In the plan's seconds, with its wake-ups `wakeOffset` before each whole day of the regular one.
-function awakeFrom(t: number, sleepSeconds: number, wakeOffset: number): number {
-  if (!(sleepSeconds > 0)) return t;
-  const at = t + wakeOffset;
-  const day = Math.floor((at + CLOCK_TOL) / DAY_SECONDS);
-  return at - day * DAY_SECONDS <= DAY_SECONDS - sleepSeconds + CLOCK_TOL ? t : (day + 1) * DAY_SECONDS - wakeOffset;
+// `actualTime` is `max(rawTime, launch period)`, so an unusable launch period makes it NaN. A NaN period imposes no
+// floor: the option keeps its raw duration, and is dropped only when that is not finite either.
+function withFiniteFloor(option: LaunchOption): LaunchOption {
+  return Number.isNaN(option.actualTime) && Number.isFinite(option.rawTime)
+    ? { ...option, actualTime: option.rawTime }
+    : option;
 }
 
-// Per-slot occupancy of a plan, read off the calendar the solver verified, which is the arrangement the plan
-// was accepted on: the MILP's own slot columns, laid out (`solver/SPEC.md` section 12). A slot's load is where
-// its last block ends — with a sleep window, the first moment after that the player is awake to collect its last
-// ship and launch again; without one, the sum of its launches.
-// Each launch keeps its place and names the `choiceHistory` entry it flies by index: `choiceOf` maps an option
-// index to that entry. With a sleep window it also carries the nights it is in the air for, by its launch time
-// and its flight (`nightsFlown`). `wakeOffset` is the plan's start on the player's regular day (0, at wake-up).
-export function slotSummariesOfCalendar(
-  options: LaunchOption[],
+function canFlyOnce(option: LaunchOption, problem: NormalizedProblem): boolean {
+  const nights = option.nights ?? 0;
+  // Two launches take no waking time and are still launches: a short ship sent at bedtime, and one sent at T+0 in the
+  // night that is back before the wake-up.
+  const takesTime = option.actualTime > ZERO_TOL || nights > 0 || option.atStartSeconds !== undefined;
+  return (
+    takesTime &&
+    option.actualTime <= problem.timeCapacityPerSlot &&
+    nights <= (problem.nightsPerSlot ?? 0) &&
+    problem.fuelAxes.every(axis => fuelCostOnAxis(option, axis) <= axis.capacity)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The solver's plan as a solution
+// ---------------------------------------------------------------------------
+
+// Slot loads and launch times come off the calendar the solver verified. Repacking the totals here could report an
+// arrangement the solver never checked (`solver/SPEC.md` section 12).
+function solutionOf(
+  problem: NormalizedProblem,
+  allocation: readonly number[],
   calendar: CalendarLaunch[][],
-  sleepSeconds: number,
-  choiceOf: ReadonlyMap<number, number>,
-  wakeOffset = 0
+  craftSplit: CraftSplitReport | undefined
+): OptimizerSolution {
+  const { dag, ownedStock, sleep, eventWindowSeconds, fuelingRate } = problem;
+  const { choiceHistory, choiceOf, supplyByItem, legendaryByItem, fuelUsed, fuelByEgg } = totalsOf(problem, allocation);
+
+  const slots = slotSummariesOf(problem, calendar, choiceOf);
+  const busiest = slots.reduce<SlotSummary | null>(
+    (best, slot) => (best === null || slot.loadSeconds > best.loadSeconds ? slot : best),
+    null
+  );
+
+  const perTarget = problem.targets.map((nodeId): TargetProbability => {
+    // A leaf has no recipe, so none of its supply is crafted and its figure is drop-only. `craftSplit` is absent when
+    // the judge could not re-derive the plan it chose, and the plan then reports no crafts.
+    const expectedCrafts = dag.get(nodeId)?.isLeaf ? 0 : (craftSplit?.byTarget.get(nodeId) ?? 0);
+    return { nodeId, expectedCrafts, ...craftsToProbability(expectedCrafts, legendaryByItem, [nodeId], dag) };
+  });
+  const primary = perTarget.at(0);
+
+  return {
+    bestProbability: primary?.bestProbability ?? 0,
+    craftProbability: primary?.craftProbability ?? 0,
+    dropProbability: primary?.dropProbability ?? 0,
+    expectedCrafts: primary?.expectedCrafts ?? 0,
+    fuelUsed,
+    fuelByEgg,
+    timeUnitsUsed: Math.round(busiest?.loadSeconds ?? 0),
+    runningTimeSeconds: Math.round(busiest?.rawLoadSeconds ?? 0),
+    ...(sleep && { sleepSeconds: sleep.sleepSeconds }),
+    ...(sleep?.wakeOffsetSeconds !== undefined && { wakeOffsetSeconds: sleep.wakeOffsetSeconds }),
+    ...(eventWindowSeconds !== undefined && { eventWindowSeconds }),
+    ...(fuelingRate !== undefined && { fuelingRate }),
+    slots: slots.length > 0 ? slots : undefined,
+    choiceHistory,
+    expectedDrops: [], // `finalizeSolutions` fills this in on the main thread.
+    supplyByItem,
+    ownedStock: new Map(ownedStock),
+    recipeDag: dag,
+    craftPrimal: craftSplit?.byNode ?? new Map<string, number>(),
+    perTarget,
+    // With no targets nothing was asked for, so this is 0 and not the empty product's 1.
+    jointProbability: perTarget.length > 0 ? perTarget.reduce((joint, t) => joint * t.bestProbability, 1) : 0,
+  };
+}
+
+// The plan's totals over all slots, with one `choiceHistory` entry per allocated option. `choiceOf` maps an option's
+// index to its entry's.
+function totalsOf({ options, ownedStock }: NormalizedProblem, allocation: readonly number[]) {
+  const choiceHistory: LaunchSolution[] = [];
+  const choiceOf = new Map<number, number>();
+  let fuelUsed = 0;
+  const supplyByItem = new Map<string, number>(ownedStock);
+  const legendaryByItem = new Map<string, number>();
+  const fuelByEgg = new Map<ei.Egg, number>();
+  allocation.forEach((count, i) => {
+    if (!(count > 0)) return;
+    const option = options[i];
+    fuelUsed += count * option.actualFuel;
+    addScaled(supplyByItem, option.yieldVector, count);
+    addScaled(legendaryByItem, option.legendaryYieldVector, count);
+    addScaled(fuelByEgg, option.fuelByEgg, count);
+    choiceOf.set(i, choiceHistory.length);
+    choiceHistory.push({
+      ship: option.ship,
+      actualFuel: option.actualFuel,
+      actualFuelByEgg: option.fuelByEgg,
+      actualTime: option.actualTime,
+      ...(option.nights !== undefined && { nights: option.nights }),
+      ...(option.variant !== undefined && { variant: option.variant }),
+      ...(option.atStartSeconds !== undefined && { atStartSeconds: option.atStartSeconds }),
+      target: option.target ?? '',
+      targetAfxId: option.targetAfxId,
+      numShipsLaunched: count,
+      supplyVector: option.supplyVector,
+      legendarySupplyVector: option.legendaryYieldVector,
+    });
+  });
+  return { choiceHistory, choiceOf, supplyByItem, legendaryByItem, fuelUsed, fuelByEgg };
+}
+
+function addScaled<K>(totals: Map<K, number>, perLaunch: ReadonlyMap<K, number>, count: number): void {
+  for (const [key, amount] of perLaunch) totals.set(key, (totals.get(key) ?? 0) + count * amount);
+}
+
+function slotSummariesOf(
+  { options, sleep }: NormalizedProblem,
+  calendar: CalendarLaunch[][],
+  choiceOf: ReadonlyMap<number, number>
 ): SlotSummary[] {
   if (calendar.every(launches => launches.length === 0)) return [];
-  // A launch at T+0 in the night holds its slot to its landing (`LaunchOption.atStartSeconds`).
-  const blockOf = (launch: CalendarLaunch) =>
+  const sleepSeconds = sleep?.sleepSeconds ?? 0;
+  const wakeOffset = sleep?.wakeOffsetSeconds ?? 0;
+  const blockSecondsOf = (launch: CalendarLaunch) =>
     options[launch.option].atStartSeconds ?? launch.wakingSeconds + launch.nights * sleepSeconds;
   return calendar.map(launches => {
-    const last = launches[launches.length - 1];
+    const last = launches.at(-1);
     return {
-      loadSeconds: last ? awakeFrom(last.launchAt + blockOf(last), sleepSeconds, wakeOffset) : 0,
+      loadSeconds: last ? awakeFrom(last.launchAt + blockSecondsOf(last), sleepSeconds, wakeOffset) : 0,
       rawLoadSeconds: launches.reduce((total, launch) => total + options[launch.option].rawTime, 0),
       launches: launches.map(launch => {
         const choice = choiceOf.get(launch.option);
-        // The verifier holds the calendar to the allocation count for count, so this is a broken seam.
+        // The solver's verifier holds the calendar to the allocation, count for count.
         if (choice === undefined)
           throw new Error(`optimizer: the calendar flies option ${launch.option}, never chosen`);
         return {
@@ -157,214 +260,29 @@ export function slotSummariesOfCalendar(
   });
 }
 
-// The whole plan, start to finish. Async because the solver is a WebAssembly module instantiated once;
-// every call after the first resolves off a cached promise.
-export async function optimizeFull(args: OptimizeArgs): Promise<OptimizerSolution> {
-  const { recipeDag, fuelByEggCapacity, ownedStock, craftBudget, gemBudget } = args;
-
-  const menu = args.options.map(withFiniteFloor);
-
-  // A sleep window turns the wall-clock horizon into two budgets per slot, waking seconds and nights, and
-  // each option into the ways it can sit against those nights (`sleep.ts`). Without one this is today's
-  // problem field for field: the menu as given, and neither sleep field on it.
-  const sleepSeconds = sleepSecondsOf(args.sleepSeconds);
-  // Where the plan starts on the player's regular day: 0, at wake-up, unless they say they woke earlier. Without a
-  // sleep window there is no day, and it is 0 whatever they said.
-  const wakeOffsetSeconds = wakeOffsetSecondsOf(args.wakeOffsetSeconds, sleepSeconds);
-  const capacity =
-    sleepSeconds > 0 ? sleepCapacity(args.timeCapacityPerSlot, sleepSeconds, wakeOffsetSeconds) : undefined;
-  // The event window, likewise: doubled variants of whatever the sleep split produced, so a doubled launch keeps
-  // its nights and its waking seconds. Without one the menu passes through untouched.
-  const eventWindowSeconds = eventWindowSecondsOf(args.eventWindowSeconds);
-  // Starting in the night, each option also as a launch at T+0 (`startVariants`); none otherwise.
-  const options = capacityVariants(
-    capacity
-      ? [
-          ...sleepVariants(menu, sleepSeconds),
-          ...startVariants(menu, sleepSeconds, wakeOffsetSeconds, args.timeCapacityPerSlot),
-        ]
-      : menu,
-    eventWindowSeconds
-  );
-
-  // The whole boundary: budgets validated and clamped, targets deduplicated, fuel axes materialized.
-  // Everything below reads the normalized problem rather than `args`, so no rule is applied twice or
-  // differently — `buildModel` enters through the same function.
-  const normalized = normalizeProblem({
-    options,
-    dag: recipeDag,
-    targets: args.desiredArtifactNodeIds,
-    fuelCapacity: args.fuelCapacity,
-    // A per-egg budget replaces the tank entirely: the egg amounts already sum to no more
-    // than the tank holds, so an aggregate row on top of them would be redundant.
-    fuelAxes: fuelByEggCapacity && [...fuelByEggCapacity].map(([egg, capacity]) => ({ egg, capacity })),
-    timeCapacityPerSlot: capacity ? capacity.wakingSecondsPerSlot : args.timeCapacityPerSlot,
-    ...(capacity && {
-      nightsPerSlot: capacity.nightsPerSlot,
-      sleep: {
-        sleepSeconds,
-        horizonSeconds: args.timeCapacityPerSlot,
-        ...(wakeOffsetSeconds > 0 && { wakeOffsetSeconds }),
-      },
-    }),
-    ...(eventWindowSeconds > 0 && { eventWindowSeconds }),
-    ...(args.fuelingRate !== undefined && { fuelingRate: args.fuelingRate }),
-    slots: NUM_SLOTS,
-    ownedStock,
-    craftBudget,
-    ...(gemBudget !== undefined && { gemBudget }),
-  });
-  const S = normalized.timeCapacityPerSlot;
-  const nightsPerSlot = normalized.nightsPerSlot ?? 0;
-  const axes = normalized.fuelAxes;
-  const targets = [...normalized.targets];
-
-  // Dropped before indices are assigned, so an allocation index means the same thing here and inside the solver.
-  // Fuel is bounded from above only, since a zero-fuel mission is legitimate, and the per-axis bound is what
-  // still holds a NaN fuel budget to the zero-fuel missions. It is also what keeps an egg the player has *none* of
-  // from reading as free downstream, where a zero capacity means "ignore this axis".
-  // An overnight variant is kept at zero seconds: a short ship launched at bedtime takes no waking time and
-  // is still a launch, paid for with its night. Dropping it would silently turn that launch into none.
-  const feasibleOptions = [...options].filter(o => {
-    const nights = o.nights ?? 0;
-    // A launch at T+0 that is back before the first wake-up takes no waking time either, and is still a launch.
-    return (
-      (ZERO_TOL < o.actualTime || nights > 0 || o.atStartSeconds !== undefined) &&
-      o.actualTime <= S &&
-      nights <= nightsPerSlot &&
-      axes.every(ax => fuelCostOnAxis(o, ax) <= ax.capacity)
-    );
-  });
-
-  const assembly: Assembly = { options: feasibleOptions, recipeDag, targets, ownedStock };
-
-  const problem: PlanProblem = { ...normalized, options: feasibleOptions };
-
-  const solve = await loadHighs();
-  // `report` is what makes the judge hand back the craft split as well as the plan, so the counts the
-  // card prints are the ones the plan was selected on rather than a second solver's answer to the same
-  // question. See `solver/SPEC.md` section 5.
-  const { allocation, craftSplit, calendar } = solveWith(problem, solve, DEFAULT_TUNING, { report: true });
-  // The solver returns a calendar with every plan and refuses to return one that fails its own verifier, so a
-  // missing one is a broken seam rather than a plan to fall back from.
-  if (!calendar) throw new Error('optimizer: a plan came back without a calendar');
-
-  const alloc = new Map<number, number>();
-  for (let i = 0; i < allocation.length; i++) {
-    if (allocation[i] > 0) alloc.set(i, allocation[i]);
-  }
-
-  // `assembleSolution` pushes one `choiceHistory` entry per allocated option, in `alloc`'s order.
-  const choiceOf = new Map([...alloc.keys()].map((option, choice) => [option, choice]));
-  const slots = slotSummariesOfCalendar(feasibleOptions, calendar, sleepSeconds, choiceOf, wakeOffsetSeconds);
-  return assembleFullSolution(assembly, alloc, slots, craftSplit, {
-    ...(capacity && { sleepSeconds }),
-    ...(wakeOffsetSeconds > 0 && { wakeOffsetSeconds }),
-    ...(eventWindowSeconds > 0 && { eventWindowSeconds }),
-    ...(normalized.fuelingRate !== undefined && { fuelingRate: normalized.fuelingRate }),
-  });
+// The nights a ship launched at `launchAt` is in the air for: one per bedtime from its launch up to, not including, its
+// landing `flightSeconds` later. A launch made during a night, as the plan's opening launches can be, counts that night
+// too, however soon it lands. Bedtimes fall on the player's regular day, `wakeOffset` seconds ahead of the plan's clock
+// (`solver/SPEC.md` section 17). The result can differ from the count the solver budgeted (`LaunchSolution.nights`),
+// because the layout may move a launch (section 14).
+export function nightsFlown(launchAt: number, flightSeconds: number, sleepSeconds: number, wakeOffset = 0): number {
+  if (!(sleepSeconds > 0)) return 0;
+  const bedtime = DAY_SECONDS - sleepSeconds;
+  const at = launchAt + wakeOffset;
+  const firstNight = Math.ceil((at - VERIFY_TOL_SECONDS - bedtime) / DAY_SECONDS);
+  const lastNight = Math.ceil((at + flightSeconds - VERIFY_TOL_SECONDS - bedtime) / DAY_SECONDS) - 1;
+  // A time within the slack below a wake-up counts as the wake-up, as the verifier counts it.
+  const timeOfDay = at - Math.floor((at + VERIFY_TOL_SECONDS) / DAY_SECONDS) * DAY_SECONDS;
+  const launchedAsleep = timeOfDay > bedtime + VERIFY_TOL_SECONDS && flightSeconds > 0 ? 1 : 0;
+  return launchedAsleep + Math.max(0, lastNight - firstNight + 1);
 }
 
-function assembleFullSolution(
-  a: Assembly,
-  bestAlloc: Map<number, number>,
-  bestSlots: SlotSummary[],
-  craftSplit: CraftSplitReport | undefined,
-  windows: Pick<OptimizerSolution, 'sleepSeconds' | 'wakeOffsetSeconds' | 'eventWindowSeconds' | 'fuelingRate'>
-): OptimizerSolution {
-  const { recipeDag, ownedStock, targets } = a;
-  const { supplyByItem, totalLegendary, fuelUsed, fuelByEgg, choiceHistory } = assembleSolution(
-    ownedStock,
-    bestAlloc,
-    a.options
-  );
-
-  const busiest = bestSlots.reduce<SlotSummary | null>(
-    (best, s) => (best === null || s.loadSeconds > best.loadSeconds ? s : best),
-    null
-  );
-  const makespan = busiest?.loadSeconds ?? 0;
-  const running = busiest?.rawLoadSeconds ?? 0;
-
-  // Absent when the judge could not re-derive the plan it had already selected. Empty maps then read
-  // as "no crafts", which is what every downstream figure already means by a missing node.
-  const craftByTarget = craftSplit?.byTarget ?? new Map<string, number>();
-  const perTarget = targets.map(t => {
-    // A leaf has no recipe, so nothing is crafted into it and its figure is drop-only. Counting its
-    // supply as crafts would price each common copy as a legendary roll, which neither the MILP nor the
-    // judge does (they give a leaf no craft column), and the printed P would then disagree with both.
-    const craftCount = recipeDag.get(t)?.isLeaf ? 0 : (craftByTarget.get(t) ?? 0);
-    const p = craftsToProbability(craftCount, totalLegendary, [t], recipeDag);
-    return { nodeId: t, expectedCrafts: craftCount, ...p };
-  });
-  const primary = perTarget[0] ?? {
-    bestProbability: 0,
-    craftProbability: 0,
-    dropProbability: 0,
-    expectedCrafts: 0,
-  };
-
-  // No targets yields 0, not the empty product's 1: nothing was asked for, so nothing is achieved.
-  // Every factor is a distinct target: `normalizeProblem` deduplicates the list, so an id asked for
-  // twice cannot square its own probability here.
-  let jointProbability = perTarget.length > 0 ? 1 : 0;
-  for (const t of perTarget) jointProbability *= t.bestProbability;
-
-  return {
-    bestProbability: primary.bestProbability,
-    craftProbability: primary.craftProbability,
-    dropProbability: primary.dropProbability,
-    expectedCrafts: primary.expectedCrafts,
-    fuelUsed: fuelUsed,
-    fuelByEgg: fuelByEgg,
-    timeUnitsUsed: Math.round(makespan),
-    runningTimeSeconds: Math.round(running),
-    ...windows,
-    slots: bestSlots.length > 0 ? bestSlots : undefined,
-    choiceHistory: choiceHistory,
-    expectedDrops: [], // populated by index.ts
-    supplyByItem: supplyByItem,
-    ownedStock: new Map(ownedStock),
-    recipeDag: recipeDag,
-    craftPrimal: craftSplit?.byNode ?? new Map<string, number>(),
-    perTarget: perTarget,
-    jointProbability,
-  };
-}
-
-function assembleSolution(ownedStock: Map<string, number>, bestAlloc: Map<number, number>, options: LaunchOption[]) {
-  const choiceHistory: LaunchSolution[] = [];
-  let fuelUsed = 0;
-  const supplyByItem = new Map<string, number>(ownedStock);
-  const totalLegendary = new Map<string, number>();
-  const fuelByEgg = new Map<ei.Egg, number>();
-  for (const [idx, k] of bestAlloc) {
-    if (k <= 0) continue;
-    const opt = options[idx];
-    fuelUsed += k * opt.actualFuel;
-    for (const [n, r] of opt.yieldVector) {
-      supplyByItem.set(n, (supplyByItem.get(n) ?? 0) + k * r);
-    }
-    for (const [n, r] of opt.legendaryYieldVector) {
-      totalLegendary.set(n, (totalLegendary.get(n) ?? 0) + k * r);
-    }
-    for (const [egg, rate] of opt.fuelByEgg) {
-      fuelByEgg.set(egg, (fuelByEgg.get(egg) ?? 0) + k * rate);
-    }
-    choiceHistory.push({
-      ship: opt.ship,
-      actualFuel: opt.actualFuel,
-      actualFuelByEgg: opt.fuelByEgg,
-      actualTime: opt.actualTime,
-      ...(opt.nights !== undefined && { nights: opt.nights }),
-      ...(opt.variant !== undefined && { variant: opt.variant }),
-      ...(opt.atStartSeconds !== undefined && { atStartSeconds: opt.atStartSeconds }),
-      target: opt.target ?? '',
-      targetAfxId: opt.targetAfxId,
-      numShipsLaunched: k,
-      supplyVector: opt.supplyVector,
-      legendarySupplyVector: opt.legendaryYieldVector,
-    });
-  }
-  return { supplyByItem, totalLegendary, fuelUsed, fuelByEgg, choiceHistory };
+// The first instant at or after `t` the player is awake: `t`, or the next wake-up when `t` is in a night. Both are in
+// the plan's seconds.
+function awakeFrom(t: number, sleepSeconds: number, wakeOffset: number): number {
+  if (!(sleepSeconds > 0)) return t;
+  const at = t + wakeOffset;
+  const day = Math.floor((at + VERIFY_TOL_SECONDS) / DAY_SECONDS);
+  const awake = at - day * DAY_SECONDS <= DAY_SECONDS - sleepSeconds + VERIFY_TOL_SECONDS;
+  return awake ? t : (day + 1) * DAY_SECONDS - wakeOffset;
 }

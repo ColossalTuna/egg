@@ -1,33 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { simplexMax } from 'lib/mission-optimizer/solver/simplex';
-// Exact BigInt rationals, so the truth an arm is judged against never turns on the float
-// arithmetic under test. `tests/arena/independence.spec.ts` keeps the arena's candidates away
-// from `lib/mission-optimizer` and `tests/unit`; the oracle is on neither side of that fence and shares no
-// code with `simplexMax`.
+// The oracle's simplex works in exact BigInt rationals and shares no code with `simplexMax`.
 import { Frac } from '../oracle/rational';
 import { simplexMaximizeFull } from '../oracle/simplex';
 
 const PREC = 9;
 
-// Verify the optimum independently by enumerating vertices: solve every set of
-// n active constraints from Ax <= b and x >= 0. These bounded instances have n <= 5,
-// requiring at most C(10, 5) = 252 small systems. No solver code is shared.
+// The reference optimum comes from enumerating vertices: solve every set of n active constraints from Ax <= b and
+// x >= 0. With n and m at most 5 that is at most C(10, 5) = 252 small systems.
 
 interface Instance {
   A: number[][];
   b: number[];
   c: number[];
-  spread: number; // max_i r_i / min_i r_i over row magnitudes r_i = max_j |A[i][j]|
-  rhsRatio: number; // max_i b_i / r_i — within one row, which is what equilibration divides by
+  // With r_i = max_j |A[i][j]|:
+  spread: number; // max_i r_i / min_i r_i
+  rhsRatio: number; // max_i b_i / r_i
 }
 
 function rowMagnitudes(A: number[][]): number[] {
   return A.map(row => row.reduce((mx, v) => Math.max(mx, Math.abs(v)), 0));
 }
 
-// Gaussian elimination with partial pivoting; null when the system is singular
-// to working precision. Rows arrive pre-equilibrated, so the pivot threshold is
-// a plain one against entries in [-1, 1].
+// Gaussian elimination with partial pivoting. Null when the system is singular to working precision; the rows arrive
+// scaled to [-1, 1], so an absolute threshold decides that.
 function solveSquare(M: number[][], rhs: number[]): number[] | null {
   const n = rhs.length;
   const a = M.map((row, i) => [...row, rhs[i]]);
@@ -48,8 +44,8 @@ function solveSquare(M: number[][], rhs: number[]): number[] | null {
   return a.map((row, i) => row[n] / row[i]);
 }
 
-// Bound objective scale by b_0 * max_j(c_j / A_0j), using the positive budget row.
-// Relative error against a near-zero optimum would amplify rounding noise.
+// An upper bound on the optimum, from the positive row 0: b_0 * max_j(c_j / A_0j). Errors are measured against it
+// because the optimum itself can be near zero.
 function objectiveScale(inst: Instance): number {
   let ratio = 0;
   for (let j = 0; j < inst.c.length; j++) {
@@ -58,15 +54,13 @@ function objectiveScale(inst: Instance): number {
   return ratio * inst.b[0];
 }
 
-// The best objective over all feasible vertices. x = 0 is always one of them,
-// so this always returns a number.
+// The best objective over all feasible vertices. x = 0 is always one of them.
 function bruteForceOptimum(inst: Instance): number {
   const { A, b, c } = inst;
   const m = A.length;
   const n = c.length;
 
-  // All constraints as `g·x <= h`, row-normalized so one absolute tolerance
-  // serves rows whose raw magnitudes are fifteen decades apart.
+  // All constraints as `g·x <= h`, each row normalized because their raw magnitudes are up to fifteen decades apart.
   const g: number[][] = [];
   const h: number[] = [];
   const mags = rowMagnitudes(A);
@@ -95,8 +89,7 @@ function bruteForceOptimum(inst: Instance): number {
       for (let i = 0; i < total; i++) {
         let act = 0;
         for (let j = 0; j < n; j++) act += g[i][j] * x[j];
-        // Slack measured against the vertex's own magnitude: a normalized row
-        // evaluated at x ~ 1e12 cannot be held to an absolute 1e-9.
+        // Rounding in the activity grows with the vertex's own magnitude.
         const scale = Math.max(1, Math.abs(h[i]), ...x.map(Math.abs));
         if (act - h[i] > 1e-7 * scale) return;
       }
@@ -114,8 +107,7 @@ function bruteForceOptimum(inst: Instance): number {
   return best;
 }
 
-// Vertex enumeration in floats cannot arbitrate an instance whose vertices sit at 1e18: the
-// slack test there is only accurate to a few thousand. The exact solver has no such limit.
+// For instances whose vertices are too large (up to about 1e18) for the slack test above to be accurate.
 function exactOptimum(inst: Instance): number {
   return simplexMaximizeFull(
     inst.A.map(row => row.map(Frac.fromNumber)),
@@ -124,7 +116,7 @@ function exactOptimum(inst: Instance): number {
   ).objective.toNumber();
 }
 
-// same shape as tests/unit/lp.spec.ts and tests/oracle/generate.ts:29
+// A copy of `mulberry32` in `tests/oracle/generate.ts`, whose imports would load the whole loot dataset here.
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -138,16 +130,16 @@ function mulberry32(seed: number): () => number {
 
 type Arm = 'well-scaled' | 'badly-scaled' | 'badly-scaled objective' | 'degenerate' | 'rhs-dominant';
 
-// Positive row 0 and c >= 0 ensure feasibility at x = 0 and boundedness.
-// Sparse mixed-sign rows model craft conservation; `decades` controls scale spread.
+// b >= 0 makes x = 0 feasible, and a positive row 0 bounds the problem. The other rows are sparse with mixed signs,
+// like the craft conservation rows.
 function makeInstance(rng: () => number, arm: Arm): Instance {
   const n = 2 + Math.floor(rng() * 4); // 2..5 vars
   const m = 2 + Math.floor(rng() * 4); // 2..5 rows
-  const decades = arm === 'badly-scaled' ? 15 : 1;
+  const decades = arm === 'badly-scaled' ? 15 : 1; // spread of the row magnitudes
 
   const mag: number[] = [];
   if (arm === 'badly-scaled') {
-    // pin both extremes so the instance genuinely spans the full range
+    // Both ends of the range are always present.
     mag.push(decades, 0);
     for (let i = 2; i < m; i++) mag.push(rng() * decades);
   } else {
@@ -167,23 +159,19 @@ function makeInstance(rng: () => number, arm: Arm): Instance {
     A.push(row);
   }
 
-  // Independent of the row's own scale on this arm: a budget of 1e18 against unit prices is
-  // a legitimate instance, and it is the ratio b_i / max_j |A[i][j]| — not any spread across
-  // rows — that row equilibration has to survive.
+  // A row can have a right-hand side of 1e18 and coefficients near 1, like a large budget against unit prices.
   const rhsDecades = arm === 'rhs-dominant' ? 18 : 0;
   const b: number[] = [];
   for (let i = 0; i < m; i++) {
     const scale = Math.pow(10, mag[i] + rng() * rhsDecades);
-    // A zero RHS makes x = 0 an optimal-or-not vertex with many rows active at
-    // once, which is where the ratio test ties and the degenerate pivots come
-    // from. The conservation rows in the real problem are frequently zero.
+    // Zero right-hand sides make many rows active at x = 0, which causes ratio-test ties and degenerate pivots. The
+    // real conservation rows are often zero.
     const zero = arm === 'degenerate' ? rng() < 0.8 : i > 0 && rng() < 0.3;
     b.push(zero ? 0 : rng() * 10 * scale);
   }
   if (b[0] === 0) b[0] = Math.pow(10, mag[0]);
 
-  // The objective row is equilibrated separately from the rows and against the same absolute
-  // tolerance, so a c that spans decades is its own pathology and not a restatement of the rows'.
+  // The solver scales the objective separately from the rows, so its spread is tested separately.
   const cDecades = arm === 'badly-scaled objective' ? 15 : 3;
   const c: number[] = [];
   for (let j = 0; j < n; j++) c.push(rng() < 0.15 ? 0 : Math.pow(10, rng() * cDecades - cDecades / 2));
@@ -205,16 +193,19 @@ interface Disagreement {
 
 const REL = 1e-6;
 
+// Solves `inst`, adds every way the answer is wrong to `out`, and returns whether the optimum is nonzero.
 function check(arm: Arm, seed: number, inst: Instance, out: Disagreement[]): boolean {
   const { A, b, c } = inst;
   const m = A.length;
   const n = c.length;
+  const report = (kind: Disagreement['kind'], rel: number, detail: string) =>
+    out.push({ arm, seed, kind, rel, detail });
 
   let res;
   try {
     res = simplexMax(A, b, c);
   } catch (err) {
-    out.push({ arm, seed, kind: 'threw', rel: Infinity, detail: String(err) });
+    report('threw', Infinity, String(err));
     return false;
   }
   const x = res.primal;
@@ -223,7 +214,7 @@ function check(arm: Arm, seed: number, inst: Instance, out: Disagreement[]): boo
 
   for (let j = 0; j < n; j++) {
     if (x[j] < -REL * Math.max(1, xMax)) {
-      out.push({ arm, seed, kind: 'primal-sign', rel: -x[j] / Math.max(1, xMax), detail: `x[${j}]=${x[j]}` });
+      report('primal-sign', -x[j] / Math.max(1, xMax), `x[${j}]=${x[j]}`);
     }
   }
   for (let i = 0; i < m; i++) {
@@ -231,39 +222,21 @@ function check(arm: Arm, seed: number, inst: Instance, out: Disagreement[]): boo
     for (let j = 0; j < n; j++) ax += A[i][j] * x[j];
     const scale = Math.max(Math.abs(b[i]), mags[i] * xMax, Number.MIN_VALUE);
     const rel = (ax - b[i]) / scale;
-    if (rel > REL) out.push({ arm, seed, kind: 'primal-feas', rel, detail: `row ${i}: ${ax} > ${b[i]}` });
+    if (rel > REL) report('primal-feas', rel, `row ${i}: ${ax} > ${b[i]}`);
   }
 
   let cx = 0;
   for (let j = 0; j < n; j++) cx += c[j] * x[j];
   const objErr = Math.abs(cx - res.objective) / Math.max(Math.abs(cx), Math.abs(res.objective), Number.MIN_VALUE);
-  if (objErr > REL) {
-    out.push({ arm, seed, kind: 'objective-mismatch', rel: objErr, detail: `c·x=${cx} reported=${res.objective}` });
-  }
+  if (objErr > REL) report('objective-mismatch', objErr, `c·x=${cx} reported=${res.objective}`);
 
   const truth = arm === 'rhs-dominant' ? exactOptimum(inst) : bruteForceOptimum(inst);
   const scale = objectiveScale(inst);
   const short = (truth - res.objective) / scale;
-  if (short > REL) {
-    out.push({
-      arm,
-      seed,
-      kind: 'suboptimal',
-      rel: short,
-      detail: `reported ${res.objective}, vertex optimum ${truth}`,
-    });
-  }
-  // The other direction is what a broken feasibility check produces: an
-  // objective better than any vertex means the basis left the polytope.
-  if (-short > REL) {
-    out.push({
-      arm,
-      seed,
-      kind: 'superoptimal',
-      rel: -short,
-      detail: `reported ${res.objective}, vertex optimum ${truth}`,
-    });
-  }
+  const detail = `reported ${res.objective}, vertex optimum ${truth}`;
+  if (short > REL) report('suboptimal', short, detail);
+  // Better than every vertex means the basis left the polytope.
+  if (-short > REL) report('superoptimal', -short, detail);
   return truth > REL * scale;
 }
 
@@ -291,20 +264,17 @@ describe('simplexMax on hand-checked LPs', () => {
   });
 
   it('leaves a variable at zero when its column cannot pay for itself', () => {
-    // max x + y s.t. x + 4y <= 4: y buys a quarter of what x does per unit of
-    // the budget, so the optimum is all x.
+    // max x + y s.t. x + 4y <= 4: a unit of the row buys four times as much x as y.
     const r = simplexMax([[1, 4]], [4], [1, 1]);
     expect(r.objective).toBeCloseTo(4, PREC);
     expect(r.primal[0]).toBeCloseTo(4, PREC);
     expect(r.primal[1]).toBeCloseTo(0, PREC);
   });
 
-  it('throws rather than returning a number when the LP is unbounded', () => {
-    // x has no upper bound at all: the row constrains only y.
+  it('throws when the LP is unbounded', () => {
+    // The row constrains only y.
     expect(() => simplexMax([[0, 1]], [1], [1, 0])).toThrow(/unbounded/);
-    // The same, but with x present in the row at a negative coefficient: raising x loosens the
-    // row instead of consuming it. A ray is a column with no *positive* entry, not a column with
-    // no entries, and the two are only distinguishable on this instance.
+    // A negative coefficient does not bound x either: raising x loosens the row.
     expect(() =>
       simplexMax(
         [
@@ -319,7 +289,6 @@ describe('simplexMax on hand-checked LPs', () => {
 
   it('holds the optimum across a 1e14 row spread', () => {
     // Scaled 2x + y <= 6 with x + y <= 4: 3x + 2y peaks at (2, 2), value 10.
-    // Raw tableau entries would swamp the second row's pivot tolerance.
     const r = simplexMax(
       [
         [2e14, 1e14],
@@ -333,10 +302,8 @@ describe('simplexMax on hand-checked LPs', () => {
     expect(r.primal[1]).toBeCloseTo(2, PREC);
   });
 
-  it('holds the optimum across a 1e14 objective spread', () => {
-    // Same polytope, but now it is the objective whose entries span the
-    // decades: c = (3e14, 2e14) ranks the vertices identically, so the answer
-    // is 1e14 times the row above and the primal is unchanged.
+  it('holds the optimum with an objective 1e14 times the rows', () => {
+    // The polytope and vertex of the previous test, with the objective 1e14 times larger.
     const r = simplexMax(
       [
         [2, 1],
@@ -351,9 +318,7 @@ describe('simplexMax on hand-checked LPs', () => {
   });
 
   it("survives Beale's cycling example", () => {
-    // The classic instance that cycles forever under Dantzig pricing with a
-    // naive ratio-test tie-break. Reaching the optimum at all is the Bland
-    // fallback doing its job; the iteration cap would otherwise throw.
+    // Dantzig pricing with a naive tie-break cycles on this one forever, and the iteration cap would throw.
     const r = simplexMax(
       [
         [0.25, -60, -0.04, 9],
@@ -384,18 +349,15 @@ describe('simplexMax degenerate scales', () => {
   });
 
   it('accepts an objective coefficient of Infinity', () => {
-    // The other half of the `cScale` guard, and the only half with an observable answer: dividing
-    // the objective row by an infinite scale sends every finite coefficient to zero, no column
-    // then prices as improving, and the solve returns x = 0 with an objective of NaN.
+    // Scaling the objective by its largest coefficient would divide by Infinity here and give x = 0 and NaN.
     const r = simplexMax([[1, 1]], [5], [1, Infinity]);
     expect(r.primal[1]).toBeCloseTo(5, PREC);
     expect(r.objective).toBe(Infinity);
   });
 
   it('accepts an all-zero constraint row', () => {
-    // `0 = 0` is a conservation row for an item nothing produces or consumes. It constrains
-    // nothing, so the optimum is the one-row problem's. First, because a NaN row that the ratio
-    // test reaches after a real candidate loses to it, while one it reaches first is chosen.
+    // An item nothing produces or consumes has such a row. It comes first because a NaN ratio wins the ratio test only
+    // when it is met before a real candidate.
     const r = simplexMax(
       [
         [0, 0],
@@ -409,9 +371,7 @@ describe('simplexMax degenerate scales', () => {
   });
 
   it('accepts a row whose right-hand side is infinite', () => {
-    // An unbounded budget: the row imposes nothing, so the answer is the other
-    // row's. Equilibrating by an infinite scale would divide the row into
-    // zeros and its rhs into NaN.
+    // The infinite row constrains nothing, so the answer is the other row's.
     const r = simplexMax(
       [
         [1, 1],
@@ -425,7 +385,7 @@ describe('simplexMax degenerate scales', () => {
   });
 
   it('keeps rows independent when one is 1e300 times the other', () => {
-    // Duplicate x + y <= 4 at scale 1e300. Equilibration must preserve the optimum 4.
+    // x + y <= 4 at scale 1e300, with x + 2y <= 6.
     const r = simplexMax(
       [
         [1e300, 1e300],
@@ -440,17 +400,16 @@ describe('simplexMax degenerate scales', () => {
 
 describe('simplexMax when the right-hand side dwarfs the coefficients', () => {
   it('keeps a constraint whose rhs is a billion times its coefficients', () => {
-    // max x + y s.t. x + y <= 1e9. Equilibrating the row by max(|A|, |b|) divided it by 1e9,
-    // which put both coefficients under the pivot floor; the ratio test then found no
-    // candidate row and the constraint was gone, taking the optimum to 0 with it.
+    // max x + y s.t. x + y <= 1e9. Scaling the row by max(|A|, |b|) would push both coefficients under the pivot floor
+    // and lose the constraint.
     const r = simplexMax([[1, 1]], [1e9], [1, 1]);
     expect(r.objective).toBeCloseTo(1e9, PREC);
     expect(r.status).toBe('optimal');
   });
 
   it('prices a column whose own coefficient is 1e-9 of the row it lives in', () => {
-    // max x s.t. 1e-9x + y <= 1, x + y <= 1e9. The second row is the binding one and its
-    // rhs dominates it, so the same scaling defect zeroed the whole entering column.
+    // max x s.t. 1e-9x + y <= 1, x + y <= 1e9. The second row binds, and its right-hand side is much larger than its
+    // coefficients.
     const r = simplexMax(
       [
         [1e-9, 1],
@@ -463,11 +422,10 @@ describe('simplexMax when the right-hand side dwarfs the coefficients', () => {
     expect(r.status).toBe('optimal');
   });
 
-  it('reports a basis it could not prove optimal rather than calling it the answer', () => {
-    // max x s.t. 1e-9x + y <= 1, -x + y <= 1. Only the first row bounds x, at 1e9, but its
-    // 1e-9 sits under a pivot floor set by the second row's -1, so no row can leave. The
-    // point returned is feasible and its objective is a lower bound; `status` is the only
-    // thing that says so, and without it a caller reads 0 as the optimum.
+  it('reports a basis it could not prove optimal as stalled', () => {
+    // max x s.t. 1e-9x + y <= 1, -x + y <= 1. Only the first row bounds x, at 1e9, but its 1e-9 is under the pivot
+    // floor that the second row's -1 sets, so no row can leave. The point is feasible and 0 is only a lower bound,
+    // which nothing but `status` tells the caller.
     const r = simplexMax(
       [
         [1e-9, 1],
@@ -483,11 +441,8 @@ describe('simplexMax when the right-hand side dwarfs the coefficients', () => {
 });
 
 describe('simplexMax ratio-test ties', () => {
-  // Rows 0 and 1 both bind x at 4; row 2 misses by 1e-6, outside any tie band. Which of the
-  // tied pair leaves the basis is not readable from the return value — both are valid ratio
-  // tests and reach the same vertex — so what is pinned here is what the choice must not
-  // cost: the lowest basis index wins, which on this instance means pivoting on an element a
-  // thousand times smaller than the alternative, and the answer must still be exact.
+  // Rows 0 and 1 both bind x at 4; row 2 misses by 1e-6, which is outside the tie band. Of the tied rows the lowest
+  // basis index leaves, so the solver pivots on 1e-3 instead of 1, and the answer must still be exact.
   const A = [
     [1e-3, 1],
     [1, 1],
@@ -504,9 +459,8 @@ describe('simplexMax ratio-test ties', () => {
   });
 
   it('gives the same answer whichever order the tied rows arrive in', () => {
-    // The minimum ratio is taken over every row before any row is chosen, so "tied with the
-    // minimum" is a property of a row. Chained pairwise epsilon comparisons are not
-    // transitive, and the row they settle on depends on the order the rows were visited.
+    // Comparing rows pairwise within an epsilon is not transitive, so its choice would depend on the order. The solver
+    // finds the minimum ratio first and compares every row with that.
     const order = [2, 1, 0];
     const r = simplexMax(
       order.map(i => A[i]),
@@ -519,8 +473,8 @@ describe('simplexMax ratio-test ties', () => {
 });
 
 describe('simplexMax input validation', () => {
-  // The slack basis is only feasible because b >= 0; without the check a negative entry
-  // returns a point outside the polytope, and a NaN returns x = 0 with no complaint.
+  // The starting basis is feasible only for b >= 0. Unchecked, a negative entry would return an infeasible point and a
+  // NaN would return x = 0.
   it('rejects a negative right-hand side', () => {
     expect(() => simplexMax([[1, 1]], [-1], [1, 1])).toThrow(/b\[0\] must be >= 0/);
   });
@@ -555,12 +509,11 @@ describe('simplexMax against an independent optimum (randomized)', () => {
       `[simplex ${arm}] ${nontrivial}/${n} with a nonzero optimum, max row spread ` +
         `${maxSpread.toExponential(2)}, max b/row ratio ${maxRhsRatio.toExponential(2)}`
     );
-    // An arm whose optima are all zero would pass on feasibility alone.
+    // If every optimum were zero, x = 0 would pass everything.
     expect(nontrivial).toBeGreaterThanOrEqual(n / 4);
     if (arm === 'badly-scaled') expect(maxSpread).toBeGreaterThan(1e12);
     if (arm === 'rhs-dominant') expect(maxRhsRatio).toBeGreaterThan(1e12);
-    // The first line is the readable failure: up to eight disagreements printed in full.
-    // The second is the assertion that actually bounds their number.
+    // The first eight in full, for a readable failure, then the count of all of them.
     expect(out.slice(0, 8)).toEqual([]);
     expect(out.length).toBe(0);
   });

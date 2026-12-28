@@ -138,11 +138,6 @@ export const DURATION_NAMES: Record<DurationType, string> = {
   [DurationType.EPIC]: 'Extended',
 };
 
-/** How a mission reads in the grid, so every list of launches names it the same way. */
-export function missionName(ship: Spaceship, duration: DurationType): string {
-  return `${DURATION_NAMES[duration] ?? 'Unknown'} ${SHIP_INFO[ship]?.displayName ?? 'Unknown'}`;
-}
-
 // ============================================================================
 // Fuel requirements
 // ============================================================================
@@ -343,23 +338,4 @@ export function getEffectiveDuration(ship: Spaceship, duration: DurationType, ft
   const base = BASE_DURATIONS[ship][duration];
   if (!SHIP_INFO[ship].isFTL) return base;
   return base * (1 - 0.01 * Math.min(60, ftlLevel));
-}
-
-/**
- * Get fuel requirements for a mission, as a Record<VirtueEgg, number>.
- * Only includes eggs that are required (amount > 0).
- */
-export function getFuelCosts(ship: Spaceship, duration: DurationType): Partial<Record<VirtueEgg, number>> {
-  const costs: Partial<Record<VirtueEgg, number>> = {};
-  for (const req of FUEL_REQUIREMENTS[ship][duration]) {
-    costs[req.egg] = req.amount;
-  }
-  return costs;
-}
-
-/**
- * Get the egg icon path for a virtue egg.
- */
-export function virtueEggIconPath(egg: VirtueEgg): string {
-  return `egginc/egg_${egg}.png`;
 }

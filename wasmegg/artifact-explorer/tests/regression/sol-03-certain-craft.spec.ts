@@ -1,3 +1,5 @@
+// SOL-03: a craft that always yields a legendary (pCraft 1) has an infinite weight, for which the solver uses 1e4. With
+// it a few crafts saturated the target and the solver returned the empty plan, as in SOL-01.
 import { describe, it, expect } from 'vitest';
 import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 import { solveWith } from 'lib/mission-optimizer/solver/solve';
@@ -38,15 +40,15 @@ describe('SOL-03 certain craft proxy', () => {
     const res = run(1, 100, true);
     expect(res.reported!.jointProbability).toBeGreaterThan(0.5);
   });
-  it('plans for pCraft=1 with only 3 launches of budget (theta=3e4 from the proxy)', () => {
+  it('plans for a pCraft=1 target with a budget of 3 launches (theta 3e4)', () => {
     const res = run(1, 1, false);
     expect(res.reported!.jointProbability).toBeGreaterThan(0.9);
   });
-  it('control: pCraft=0.99 with the same menu but only 3 launches of budget plans fine', () => {
+  it('control: plans for pCraft=0.99 with a budget of 3 launches', () => {
     const res = run(0.99, 1, false);
     expect(res.reported!.jointProbability).toBeGreaterThan(0.9);
   });
-  it('control: pCraft=0.1 with the two-target menu plans fine', () => {
+  it('control: plans for pCraft=0.1 alongside a second target', () => {
     const res = run(0.1, 100, true);
     expect(res.reported!.jointProbability).toBeGreaterThan(0.5);
   });

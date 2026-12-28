@@ -1,5 +1,5 @@
-// Problem construction and scoring. The only place the arena touches a solver.
-// Every invariant compares a number the harness computed from the candidate's allocation, never one it reported.
+// Builds the problem a candidate is handed, runs the candidate, and scores the allocation it returns. Every invariant
+// but C2 and C3 compares figures the harness computed, never ones the candidate reported.
 
 import { getArtifactTierPropsFromId, singleCraftCost } from 'lib';
 import { buildRecipeDag } from '@/lib';
@@ -14,21 +14,18 @@ import { capacityVariants, isDoubled } from './capacity';
 import { packFeasible, packFeasibleBudgets, type PackVerdict } from './pack-feasibility';
 import { sleepCapacity, sleepVariants, startVariants, wakeOffsetOf } from './sleep';
 
-// Slack on budget comparisons. Capacities are float sums of float costs, so a
-// plan that lands exactly on the cap can read a few ulps over it.
+// Relative slack on the fuel budget. Both sides are float sums, so a plan exactly on the cap can read a few ulps over.
 const BUDGET_TOL = 1e-9;
-// An absolute floor on top of the relative slack: fuel figures run to 1e18, but
-// a plan of a few cheap missions can still land an absolute ulp over.
+// Absolute slack on top of it, for a plan of a few cheap missions.
 const FUEL_ABS_TOL = 1e-6;
 
-// One predicate, called from both `feasible` here and C1 in `invariants.ts`. The two have to agree exactly,
-// or C1 fails a plan the improvement search calls legal.
+// Shared by `feasible` and C1, which have to agree exactly: C1 must not fail a plan the improvement search calls legal.
 export function fuelWithinCapacity(fuel: number, capacity: number): boolean {
   return fuel <= capacity * (1 + BUDGET_TOL) + FUEL_ABS_TOL;
 }
 
-// Per-craft golden egg prices, derived here from the game's price curve rather than taken from
-// `optimizer-cost.ts`: a shared pricing helper would make a mispriced curve agree with itself.
+// Per-craft golden egg prices, from the game's price curve. Not taken from `optimizer-cost.ts`: a shared helper would
+// hide a pricing error from the judge.
 export function craftUnitPrices(dag: RecipeDAG, previousCrafts = 0): Map<string, number> {
   const prices = new Map<string, number>();
   for (const [nodeId, node] of dag) {
@@ -40,6 +37,7 @@ export function craftUnitPrices(dag: RecipeDAG, previousCrafts = 0): Map<string,
   return prices;
 }
 
+// Replaces fields of the instance, in the instance's units.
 export interface SolveOverrides {
   config?: ArenaInstance['config'];
   targets?: string[];
@@ -50,26 +48,18 @@ export interface SolveOverrides {
   craftingLevel?: number;
   previousCrafts?: number;
   ownedStock?: Map<string, number>;
-  // Seconds of sleep a day, replacing the instance's own window. `timeCapacityPerSlot` stays the horizon
-  // either way; `buildProblem` turns the pair into waking seconds and nights.
+  // With sleep, `timeCapacityPerSlot` is still the horizon here; `buildProblem` derives waking seconds and nights.
   sleepSeconds?: number;
-  // Seconds of 2x capacity window left, replacing the instance's own. Reaches the menu and the problem together.
   eventWindowSeconds?: number;
-  // Seconds since the player woke up at the plan's start, replacing the instance's own; read against whichever
-  // sleep window applies (`wakeOffsetOf`).
   wakeOffsetSeconds?: number;
-  // Applied to the enumerated menu before it reaches the solver, for the
-  // invariances that perturb the menu itself.
+  // Applied to the menu, variants included, before the candidate sees it.
   transformOptions?: (options: LaunchOption[]) => LaunchOption[];
-  // Bypasses the plan cache in both directions, for the checks that have to
-  // observe the planner running again rather than a value it returned before.
-  // Not part of the problem: `buildProblem` ignores it.
+  // Runs the planner again and neither reads nor fills the plan cache. Not part of the problem.
   fresh?: boolean;
 }
 
-// The sleep window, horizon and event window an instance is stated with, after overrides: what C1 verifies a
-// calendar against, kept by the harness rather than read back off the problem a candidate was handed. Without
-// sleep the day is all waking time, and the horizon is the slot.
+// What C1 verifies a calendar against. Built from the instance, because a candidate could have altered the problem it
+// was handed.
 function dayOf(inst: ArenaInstance, over: SolveOverrides): CalendarDay {
   const sleepSeconds = over.sleepSeconds ?? inst.sleepSeconds;
   const eventWindowSeconds = over.eventWindowSeconds ?? inst.eventWindowSeconds;
@@ -80,12 +70,10 @@ function dayOf(inst: ArenaInstance, over: SolveOverrides): CalendarDay {
     slots: NUM_SLOTS,
     eventWindowSeconds: eventWindowSeconds > 0 ? eventWindowSeconds : 0,
     ...(wake > 0 && { wakeOffsetSeconds: wake }),
-    // The instance's pad, never the one on the problem a candidate was handed.
     ...(inst.fuelingRate !== undefined && { fuelingRate: inst.fuelingRate }),
   };
 }
 
-// The wake offset after overrides, against the sleep window after overrides: 0 without sleep.
 function wakeOf(inst: ArenaInstance, over: SolveOverrides): number {
   return wakeOffsetOf(over.wakeOffsetSeconds ?? inst.wakeOffsetSeconds ?? 0, over.sleepSeconds ?? inst.sleepSeconds);
 }
@@ -101,62 +89,46 @@ function buildProblem(inst: ArenaInstance, over: SolveOverrides = {}): PlanProbl
     null,
     over.previousCrafts ?? inst.previousCrafts
   );
-  // Variants are split off the enumerated menu before any menu perturbation, so a shuffle shuffles the
-  // variants too and a duplicate duplicates one variant. Capacity over sleep, so a doubled launch keeps its
-  // nights. With neither this is the menu itself.
   const sleep = over.sleepSeconds ?? inst.sleepSeconds;
   const horizon = over.timeCapacityPerSlot ?? inst.timeCapacityPerSlot;
   const window = over.eventWindowSeconds ?? inst.eventWindowSeconds;
+  // Split for sleep, then for capacity, then perturbed: a doubled launch keeps its nights and its T+0 charge, a shuffle
+  // moves the variants and a duplicate copies one of them.
   const menu = enumerateLaunchOptions(config, dag, EFFORT_LAUNCH_PERIOD_SECONDS[effort]);
-  // Starting in the night, the menu also holds each option as a launch at T+0, before capacity so a doubled T+0
-  // launch keeps its charge; otherwise there are none, and the menu is what it always was.
   const wake = wakeOf(inst, over);
   let options = [
     ...capacityVariants([...sleepVariants(menu, sleep), ...startVariants(menu, sleep, wake, horizon)], window),
   ];
   if (over.transformOptions) options = over.transformOptions(options);
-  // With sleep, the slot budget becomes waking seconds plus whole nights. Without, `nightsPerSlot` is absent
-  // rather than undefined, so a sleep-free instance states today's problem exactly.
   const capacity = sleep > 0 ? sleepCapacity(horizon, sleep, wake) : null;
 
   return {
     options,
     dag,
-    // Copied, not aliased. `targets` would otherwise be the instance's own array, and a candidate that
-    // sorted it in place would silently change every later check instead of producing a violation.
+    // Copied, so that a candidate that sorts it in place does not change the instance for every later check.
     targets: [...targets],
     fuelCapacity: over.fuelCapacity ?? inst.fuelCapacity,
     timeCapacityPerSlot: capacity ? capacity.wakingSecondsPerSlot : horizon,
     ...(capacity ? { nightsPerSlot: capacity.nightsPerSlot } : {}),
-    // The day itself, which the candidate needs to lay its plan out on real days and return a calendar.
-    // The wake offset rides on it, absent when the plan starts at wake-up, so such a problem is today's exactly.
     ...(capacity
       ? { sleep: { sleepSeconds: sleep, horizonSeconds: horizon, ...(wake > 0 ? { wakeOffsetSeconds: wake } : {}) } }
       : {}),
-    // Absent rather than 0 without one, so a window-free instance states today's problem exactly.
     ...(window > 0 ? { eventWindowSeconds: window } : {}),
-    // Absent without a pad, so such an instance states today's problem exactly.
     ...(inst.fuelingRate !== undefined ? { fuelingRate: inst.fuelingRate } : {}),
     slots: NUM_SLOTS,
     ownedStock: over.ownedStock ?? new Map<string, number>(),
-    // Only ever set by an override: generated instances are uncapped, so the
-    // sweep every recorded result was measured on is unchanged.
     craftBudget: over.craftBudget,
   };
 }
 
-// Plan cache. A `Planner` is a pure function of `PlanProblem`, so serving a repeat changes no output, only
-// wall clock. The key is built from nothing outside `PlanProblem`, so this cannot leak instance identity.
+// A planner is a pure function of `PlanProblem`, so serving a repeated problem from a cache changes nothing but time.
 const PLAN_CACHE_MAX = 128;
-// The elapsed time is cached with the plan and replayed on a hit, so the
-// scorecard's latency reports what the planner cost on that problem rather than
-// what a Map lookup cost.
 interface PlanCacheEntry {
   result: PlanResult;
+  // Replayed on a hit, so that the scorecard's latency is the planner's and not the cache's.
   elapsedMs: number;
 }
-// Per planner, not per problem: a sweep runs the whole roster in one process, so a cache keyed on the
-// problem alone would answer the second candidate with the first one's plan.
+// One cache per planner, or the second candidate of a sweep would be served the first one's plans.
 const planCaches = new WeakMap<Planner, Map<string, PlanCacheEntry>>();
 
 function cacheFor(planner: Planner): Map<string, PlanCacheEntry> {
@@ -175,6 +147,8 @@ function sortedEntries(map: ReadonlyMap<string, number>): string {
     .join(',');
 }
 
+// The problem's content. Leaving out a field that a check varies would serve one problem's plan for another, and the
+// check would then compare that plan with itself and pass.
 function problemKey(problem: PlanProblem): string {
   const options = problem.options
     .map(
@@ -194,8 +168,6 @@ function problemKey(problem: PlanProblem): string {
       return `${id}~${node.isLeaf ? 1 : 0}~${node.legendaryCraftProbability}~${children}`;
     })
     .join(';');
-  // The budget belongs in the key like any other. Leaving it out would serve an uncapped plan for a capped
-  // problem, and a cache hit is indistinguishable from a solver that ignored the cap.
   const budget = problem.craftBudget
     ? `${problem.craftBudget.capacity}~${sortedEntries(problem.craftBudget.unitPrices)}`
     : '';
@@ -206,8 +178,6 @@ function problemKey(problem: PlanProblem): string {
     ...(problem.nightsPerSlot === undefined ? [] : [`nights${problem.nightsPerSlot}`]),
     ...(problem.sleep === undefined ? [] : [`sleep${problem.sleep.sleepSeconds}/${problem.sleep.horizonSeconds}`]),
     ...(problem.sleep?.wakeOffsetSeconds === undefined ? [] : [`wake${problem.sleep.wakeOffsetSeconds}`]),
-    // Left out, the cache serves a plan solved for one window to a problem with another, and A11-window compares a
-    // plan against itself and passes.
     ...(problem.eventWindowSeconds === undefined ? [] : [`window${problem.eventWindowSeconds}`]),
     ...(problem.fuelingRate === undefined ? [] : [`pad${problem.fuelingRate}`]),
     budget,
@@ -218,23 +188,20 @@ function problemKey(problem: PlanProblem): string {
   ].join('##');
 }
 
-// Copied on both sides, so a check mutating what it got back cannot poison a
-// later solve.
+// Copied going into and out of the cache, so that a check altering its result does not alter a later hit.
 function copyResult(result: PlanResult): PlanResult {
   return {
     allocation: result.allocation.slice(),
     reported: result.reported
       ? { jointProbability: result.reported.jointProbability, perTarget: result.reported.perTarget.slice() }
       : undefined,
-    // C1 reads the calendar off every solve, cached ones included; dropping it here would fail a cache hit.
     ...(result.calendar === undefined ? {} : { calendar: result.calendar.map(slot => slot.map(l => ({ ...l }))) }),
     ...(result.layoutStats === undefined ? {} : { layoutStats: { ...result.layoutStats } }),
   };
 }
 
-// What candidates say it took to lay their plans out, summed over fresh solves (cache hits replay a plan and
-// are not counted again). Diagnostics for the scorecard only: nothing scores or gates on a figure a candidate
-// reports about itself.
+// What a candidate reported about laying out its plans (`PlanResult.layoutStats`), summed over fresh solves. For the
+// scorecard only: nothing scores or gates on it.
 export interface LayoutTally {
   solves: number;
   plansTrimmed: number;
@@ -243,11 +210,10 @@ export interface LayoutTally {
   layoutSolves: number;
   marginResolves: number;
   verifierRetries: number;
-  // Doubled launches the candidate flew at 1x because its layout could not start them inside the 2x window, and
-  // the plans with any; 0 for a candidate that reports none.
+  // Doubled launches flown at 1x, because the layout could not start them inside the 2x window.
   plansDemoted: number;
   launchesDemoted: number;
-  // 1x launches the candidate found going up inside the 2x window and flew doubled; 0 for one that reports none.
+  // 1x launches that went up inside the 2x window and so flew doubled.
   launchesPromoted: number;
 }
 
@@ -268,7 +234,7 @@ function emptyTally(): LayoutTally {
   };
 }
 
-// Returns the tally so far and starts a new one.
+// Returns the tally so far and resets it.
 export function takeLayoutTally(planner: Planner): LayoutTally {
   const t = layoutTallies.get(planner) ?? emptyTally();
   layoutTallies.set(planner, emptyTally());
@@ -293,9 +259,8 @@ function tallyLayout(planner: Planner, result: PlanResult): void {
   layoutTallies.set(planner, t);
 }
 
-// One instance per problem, not one per call: the judge caches its compiled LP template on `OracleInstance`
-// identity. Keyed structurally on the same `problemKey` the plan cache uses, since `buildProblem` allocates
-// a fresh `PlanProblem` every run; the WeakMap stays in front as the identity fast path.
+// The judge caches its LP template on the identity of an `OracleInstance`, so equal problems have to share one.
+// `buildProblem` makes a new `PlanProblem` every run, hence the key by content behind the one by identity.
 const instanceCache = new WeakMap<PlanProblem, OracleInstance>();
 const INSTANCE_CACHE_MAX = 128;
 const instancesByKey = new Map<string, OracleInstance>();
@@ -324,8 +289,7 @@ export function oracleInstanceOf(problem: PlanProblem): OracleInstance {
   return instance;
 }
 
-// A candidate that returns something outside the contract is a finding, not a
-// crash. Normalise what can be normalised, report what cannot.
+// What C0 reports. A result outside the contract is a finding, so nothing here throws.
 function contractBreaches(problem: PlanProblem, result: PlanResult): string[] {
   const out: string[] = [];
   const alloc = result.allocation;
@@ -367,7 +331,7 @@ function contractBreaches(problem: PlanProblem, result: PlanResult): string[] {
 export interface Budgets {
   fuel: number;
   totalTime: number;
-  // Sleep windows the plan flies through, summed over launches. 0 for a problem without a sleep window.
+  // Sleep windows the plan flies through, summed over launches.
   totalNights: number;
   pack: PackVerdict;
 }
@@ -394,8 +358,7 @@ export function budgetsOf(problem: PlanProblem, alloc: readonly number[]): Budge
     variants.push(o.variant);
     counts.push(n);
   }
-  // Each further budget only once the plan actually spends it. A plan of daytime, undoubled launches packs exactly
-  // as it always has, so the one-dimensional rule stays the one every earlier result was measured against.
+  // A plan of daytime, undoubled launches spends only seconds, and the one-budget rule judges it.
   const withNights = problem.nightsPerSlot !== undefined && totalNights > 0;
   if (!withNights && doubled === 0) {
     return {
@@ -405,10 +368,8 @@ export function budgetsOf(problem: PlanProblem, alloc: readonly number[]): Budge
       pack: packFeasible(durations, counts, problem.timeCapacityPerSlot, problem.slots),
     };
   }
-  // Per launch: waking seconds; then nights; then, with a doubled launch, the window's two budgets as the
-  // labels state them — `event` seconds against the window, `overhang` launches against one a slot. Sound, since
-  // `event` launches first and the one `overhang` after them all go up inside the window; label-bound, since
-  // two `overhang` launches that would both fit are refused (ARENA.md, "The 2x capacity window").
+  // Per launch: waking seconds, then nights, then `event` seconds and `overhang` launches. The last two read the
+  // labels, which is stricter than the calendar's rule (ARENA.md, "The 2x capacity window").
   const window = problem.eventWindowSeconds ?? 0;
   const costs = durations.map((d, j) => [
     d,
@@ -423,8 +384,8 @@ export function budgetsOf(problem: PlanProblem, alloc: readonly number[]): Budge
   return { fuel, totalTime, totalNights, pack: packFeasibleBudgets(costs, counts, capacities, problem.slots) };
 }
 
-// The golden egg budget is deliberately absent: missions cost no golden eggs, so no allocation can breach
-// it — the cap binds on the craft split, which the judge chooses in `../evaluate.ts` under the same row.
+// The golden egg budget is not checked, because no allocation can breach it: it limits the craft split, which the judge
+// chooses under the same cap (`../oracle/evaluate.ts`).
 export function feasible(problem: PlanProblem, alloc: readonly number[]): boolean {
   const b = budgetsOf(problem, alloc);
   return fuelWithinCapacity(b.fuel, problem.fuelCapacity) && b.pack === 'packs';
@@ -435,36 +396,30 @@ export interface Solved {
   result: PlanResult;
   allocation: number[];
   breaches: string[];
-  // The harness's own valuation of `result.allocation`. Every invariant
-  // compares this, never `result.reported`.
+  // The harness's own valuation of `allocation`.
   judged: OracleJointEvaluation;
   joint: number;
   elapsedMs: number;
-  // The day and the event window the problem was stated with: sleep 0 and the slot as the horizon without a
-  // sleep window, window 0 without an event.
   day: CalendarDay;
 }
 
 export function run(planner: Planner, inst: ArenaInstance, over: SolveOverrides = {}): Solved {
   const problem = buildProblem(inst, over);
-  const key = over.fresh ? null : problemKey(problem);
-  const cache = key === null ? null : cacheFor(planner);
-  const hit = key !== null && cache ? cache.get(key) : undefined;
+  const cache = over.fresh ? null : cacheFor(planner);
+  const key = cache ? problemKey(problem) : '';
+  const hit = cache?.get(key);
   const started = performance.now();
   const result = hit ? copyResult(hit.result) : planner(problem);
   const elapsedMs = hit ? hit.elapsedMs : performance.now() - started;
   if (!hit) tallyLayout(planner, result);
 
   const breaches = contractBreaches(problem, result);
-  // Cached only once it is known well-formed: `copyResult` assumes the arrays
-  // the contract promises, and a plan that breaches it is C0's to report rather
-  // than something to hand back to a later check.
-  if (key !== null && cache && !hit && breaches.length === 0) {
+  // Only a well-formed result is cached, because `copyResult` assumes the arrays the contract promises.
+  if (cache && !hit && breaches.length === 0) {
     if (cache.size >= PLAN_CACHE_MAX) cache.clear();
     cache.set(key, { result: copyResult(result), elapsedMs });
   }
-  // Score whatever is scoreable. A malformed allocation is reported by C0 and
-  // clamped here so one bad return does not abort the rest of the sweep.
+  // C0 reports a malformed allocation. It is clamped here so that the other checks still have something to score.
   const allocation = new Array<number>(problem.options.length).fill(0);
   if (Array.isArray(result.allocation)) {
     for (let i = 0; i < allocation.length; i++) {

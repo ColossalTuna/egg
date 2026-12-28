@@ -1,6 +1,6 @@
 <template>
   <div>
-    <p v-if="timeline.slots.length === 0" class="mt-2 text-sm text-gray-400 italic">No missions fit this budget.</p>
+    <p v-if="timeline.slots.length === 0" class="mt-2 text-sm text-gray-400 italic">No missions to launch.</p>
 
     <ol v-else class="mt-2 space-y-2">
       <li v-for="(slot, k) of timeline.slots" :key="'slot-' + k" class="rounded-lg bg-gray-50 px-3 py-2">
@@ -29,8 +29,7 @@
                 :class="row.overnight ? 'bg-indigo-500' : 'bg-green-500'"
               ></span>
               <span class="flex-shrink-0 tabular-nums">{{ row.count }}×</span>
-              <!-- What gives way at phone width: the name wraps inside itself, and the badge goes under it rather
-                   than push the time, which keeps the right edge. -->
+              <!-- At phone width the name wraps and the badge drops under it, so the time stays at the right edge. -->
               <span class="min-w-0 flex-1 flex flex-wrap items-center gap-x-1">
                 <mission-name
                   class="min-w-0"

@@ -1,5 +1,5 @@
-// Tests `highs.ts`, not the `highs` package: models are built in memory and the
-// returned point is checked against the *in-memory* model rather than against the text.
+// `highs.ts` writes a model as LP text and reads HiGHS's answer back. Each answer is checked against the model in
+// memory, so an error in the text shows as a wrong answer.
 
 import { describe, expect, it } from 'vitest';
 import { INF, type MilpModel, type MilpSolve } from 'lib/mission-optimizer/solver/types';
@@ -8,8 +8,7 @@ import { loadHighs } from 'lib/mission-optimizer/solver/highs';
 const solve: MilpSolve = await loadHighs();
 
 interface Row {
-  // column -> coefficient. Ordered pairs, not an object: integer-like object keys
-  // enumerate in ascending numeric order, so no fixture could exercise an unsorted row.
+  // [column, coefficient]. Pairs rather than an object, whose integer-like keys would always enumerate sorted.
   terms: [number, number][];
   lower: number;
   upper: number;
@@ -47,6 +46,8 @@ function model(
 }
 
 const TOL = 1e-6;
+// Enough to solve every model here to optimality.
+const LIMITS = { maxNodes: 1000, relGap: 1e-9 };
 
 function expectSatisfies(m: MilpModel, x: Float64Array): void {
   for (let j = 0; j < m.columnCount; j++) {
@@ -91,7 +92,7 @@ describe('the LP-format writer round-trips the model', () => {
         },
       ]
     );
-    const solution = solve(m, { maxNodes: 1000, relGap: 1e-9 });
+    const solution = solve(m, LIMITS);
     expect(solution.status).toBe('optimal');
     expectSatisfies(m, solution.columnValues);
     expect(solution.objective).toBeCloseTo(3, 6);
@@ -99,7 +100,7 @@ describe('the LP-format writer round-trips the model', () => {
   });
 
   it('carries equality rows, negative coefficients and a free column', () => {
-    // The shape the real model uses for its score rows.
+    // The first row has the shape of the real model's score rows.
     const m = model(
       [
         { lower: 0, upper: 5, integer: true },
@@ -134,15 +135,14 @@ describe('the LP-format writer round-trips the model', () => {
         },
       ]
     );
-    const solution = solve(m, { maxNodes: 1000, relGap: 1e-9 });
+    const solution = solve(m, LIMITS);
     expect(solution.status).toBe('optimal');
     expectSatisfies(m, solution.columnValues);
     expect(solution.objective).toBeCloseTo(10, 6);
   });
 
-  it('survives the coefficient range the cuts actually use', () => {
-    // The coefficient range the real model spans: tangent slopes 1 to 1e7, slot rows
-    // in raw seconds (~1e6), fuel costs (~1e-3).
+  it('keeps coefficients from 1e-7 to 1e7 in one model', () => {
+    // The rows stand for a slot row in raw seconds, a fuel row and two cuts of very different slope.
     const m = model(
       [
         { lower: 0, upper: 100, integer: true },
@@ -169,22 +169,21 @@ describe('the LP-format writer round-trips the model', () => {
         },
       ]
     );
-    const solution = solve(m, { maxNodes: 1000, relGap: 1e-9 });
+    const solution = solve(m, LIMITS);
     expect(solution.status).toBe('optimal');
     expectSatisfies(m, solution.columnValues);
     expect(objectiveOf(m, solution.columnValues)).toBeCloseTo(solution.objective, 6);
   });
 
-  it('reports an unbounded objective as unbounded, not as a plan', () => {
-    // The point that comes back is a waypoint on the ray. `scales` reads one of these as a ceiling,
-    // so the status has to say which it is.
+  it('reports an unbounded objective as unbounded', () => {
+    // HiGHS still returns a point, somewhere along the ray, so only the status tells it from an optimum.
     const m = model([{ lower: 0, upper: INF, objective: 1 }], [{ terms: [[0, 1]], lower: 0, upper: INF }]);
-    expect(solve(m, { maxNodes: 1000, relGap: 1e-9 }).status).toBe('unbounded');
+    expect(solve(m, LIMITS).status).toBe('unbounded');
   });
 
   it('keeps the incumbent of a search stopped on its node limit', () => {
-    // The production path (SPEC.md section 7), and this build labels it `Unknown` whether or not the
-    // limit bit. Discarding those emptied every plan the optimizer made.
+    // This HiGHS build reports `Unknown`, and not a node limit, for a search that hit one. The point that comes with it
+    // is an answer.
     const columns = Array.from({ length: 24 }, (_, j) => ({
       lower: 0,
       upper: 1,
@@ -194,17 +193,17 @@ describe('the LP-format writer round-trips the model', () => {
     const m = model(columns, [
       { terms: columns.map((c, j) => [j, c.objective!] as [number, number]), lower: -INF, upper: 6421.5 },
     ]);
-    const solution = solve(m, { maxNodes: 1, relGap: 1e-9 });
+    const solution = solve(m, { ...LIMITS, maxNodes: 1 });
     expect(['feasible', 'optimal']).toContain(solution.status);
     expectSatisfies(m, solution.columnValues);
     expect(solution.objective).toBeGreaterThan(0);
   });
 
-  it('reports infeasibility rather than a plausible-looking point', () => {
+  it('reports an infeasible model as infeasible', () => {
     const m = model(
       [{ lower: 2, upper: 5, integer: true, objective: 1 }],
       [{ terms: [[0, 1]], lower: -INF, upper: 1 }]
     );
-    expect(solve(m, { maxNodes: 1000, relGap: 1e-9 }).status).toBe('infeasible');
+    expect(solve(m, LIMITS).status).toBe('infeasible');
   });
 });

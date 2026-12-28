@@ -1,6 +1,5 @@
-// Brute-force side of the oracle. The objective is monotone and the feasible
-// region downward-closed, so enumerating only MAXIMAL allocations is exact.
-// The packing check is re-derived here, independent of the production packer.
+// Brute-force side of the oracle. Another launch never lowers the objective, and removing one never makes a plan
+// infeasible, so the best maximal allocation is the best of all. The packing check is this harness's own.
 
 import {
   evaluateAllocationJoint,
@@ -12,8 +11,7 @@ import {
 const NUM_SLOTS = 3;
 const EPS = 1e-9;
 
-// Packing feasibility depends only on per-duration mission counts, so options
-// are indexed by their distinct durations.
+// Whether a plan packs depends only on how many missions it has of each duration, so options are grouped by duration.
 interface DurationModel {
   durations: number[];
   durIdxByOption: number[];
@@ -36,8 +34,8 @@ function durationModel(inst: OracleInstance): DurationModel {
   return { durations, durIdxByOption };
 }
 
-// Exact: can `durCounts[j]` missions of duration `durations[j]` be partitioned
-// into NUM_SLOTS bins of capacity `capacity`?
+// Whether `durCounts[j]` missions of duration `durations[j]` partition into three slots of `capacity` each. Exact for
+// whole seconds, which every generated instance has: loads are rounded to a second in the memo key.
 export function packableInto3Bins(
   durCounts: number[],
   durations: number[],
@@ -51,7 +49,7 @@ export function packableInto3Bins(
     const c = durCounts[j];
     if (c <= 0) continue;
     const d = durations[j];
-    if (d <= 0) continue; // zero-duration: no slot load
+    if (d <= 0) continue;
     if (d > capacity + EPS) return false;
     total += c * d;
     if (d > capacity / 2 + EPS) big += c;
@@ -67,8 +65,7 @@ export function packableInto3Bins(
     while (j < m && (durCounts[j] <= 0 || durations[j] <= 0)) j++;
     if (j === m) return true;
     if (++nodes > nodeBudget) {
-      // Answering "infeasible" on budget exhaustion would silently break the
-      // enumeration's exactness; fail loudly instead.
+      // Answering `false` here would make the enumeration miss plans without saying so.
       throw new Error(`packableInto3Bins exceeded ${nodeBudget} nodes; instance too large for the exact packing check`);
     }
     const s = [loads[0], loads[1], loads[2]].sort((a, b) => a - b);
@@ -101,51 +98,55 @@ export function packableInto3Bins(
   return feasible(0, [0, 0, 0]);
 }
 
-// Cheap upper bound: floor(S/d) per slot across NUM_SLOTS slots. Zero- or
-// negative-duration missions are unlaunchable, matching the solver.
+// An upper bound on launches of one option. A mission that takes no time is never launched, as in `optimizeFull`.
 function maxByPacking(duration: number, capacity: number): number {
   if (duration <= 0) return 0;
   return NUM_SLOTS * Math.floor(capacity / duration);
 }
 
-export function countFeasible(inst: OracleInstance, cap: number): number | null {
-  const n = inst.options.length;
-  const { durations, durIdxByOption } = durationModel(inst);
+// Calls `visit` with every feasible allocation, in lexicographic order, until it returns false. `allocation` and
+// `durCounts` (missions per duration of `model`) are reused between calls. Returns whether the walk finished.
+function forEachFeasible(
+  inst: OracleInstance,
+  { durations, durIdxByOption }: DurationModel,
+  visit: (allocation: number[], durCounts: number[], fuelLeft: number) => boolean
+): boolean {
+  if (inst.options.some(o => o.actualFuel <= 0 && o.actualTime <= 0)) {
+    throw new Error('option with zero fuel and time cost admits unbounded launches; instance is ill-posed');
+  }
+  const allocation = new Array<number>(inst.options.length).fill(0);
   const durCounts = new Array<number>(durations.length).fill(0);
-  const S = inst.timeCapacityPerSlot;
-  let count = 0;
 
   const walk = (i: number, fuelLeft: number): boolean => {
-    if (i === n) {
-      count++;
-      return count <= cap;
-    }
+    if (i === inst.options.length) return visit(allocation, durCounts, fuelLeft);
     const opt = inst.options[i];
     const dj = durIdxByOption[i];
-    if (opt.actualFuel <= 0 && opt.actualTime <= 0) {
-      throw new Error('option with zero fuel and time cost admits unbounded launches; instance is ill-posed');
-    }
-    // several options can share a duration; accumulate onto earlier ones
+    // An earlier option may share the duration.
     const base = durCounts[dj];
     const maxK = Math.min(
       opt.actualFuel > 0 ? Math.floor(fuelLeft / opt.actualFuel) : Infinity,
-      maxByPacking(opt.actualTime, S)
+      maxByPacking(opt.actualTime, inst.timeCapacityPerSlot)
     );
-    for (let k = 0; k <= maxK; k++) {
+    let finished = true;
+    for (let k = 0; k <= maxK && finished; k++) {
       durCounts[dj] = base + k;
-      if (k > 0 && !packableInto3Bins(durCounts, durations, S)) {
-        break; // more of this duration can only stay unpackable
-      }
-      if (!walk(i + 1, fuelLeft - k * opt.actualFuel)) {
-        durCounts[dj] = base;
-        return false;
-      }
+      // If `k` of them do not pack, no larger count does.
+      if (k > 0 && !packableInto3Bins(durCounts, durations, inst.timeCapacityPerSlot)) break;
+      allocation[i] = k;
+      finished = walk(i + 1, fuelLeft - k * opt.actualFuel);
     }
     durCounts[dj] = base;
-    return true;
+    allocation[i] = 0;
+    return finished;
   };
+  return walk(0, inst.fuelCapacity);
+}
 
-  return walk(0, inst.fuelCapacity) ? count : null;
+// How many feasible allocations there are, or null for more than `cap`.
+export function countFeasible(inst: OracleInstance, cap: number): number | null {
+  let count = 0;
+  const finished = forEachFeasible(inst, durationModel(inst), () => ++count <= cap);
+  return finished ? count : null;
 }
 
 export interface BruteForceJointResult {
@@ -156,98 +157,55 @@ export interface BruteForceJointResult {
   evaluatedCount: number; // maximal vectors actually run through the LP
 }
 
-// Candidates are ranked with the float evaluator; everything within
-// RANKING_SLOP_JOINT of the float best is re-evaluated exactly, so a float
-// near-tie cannot cost the true optimum.
+// Candidates are ranked with the float evaluator, and every one this close to the best is evaluated again with
+// `evaluateAllocationJoint`, so that float error in the ranking cannot cost the optimum.
 export const RANKING_SLOP_JOINT = 1e-6;
 
-// Ranks maximal allocations by the JOINT probability, the objective the solver
-// maximizes at every target count.
+// The allocation with the highest joint probability, which is what the solver maximizes.
 export function bruteForceBestJoint(inst: OracleInstance): BruteForceJointResult {
-  const n = inst.options.length;
-  for (const opt of inst.options) {
-    if (opt.actualFuel <= 0 && opt.actualTime <= 0) {
-      throw new Error('option with zero fuel and time cost admits unbounded launches; instance is ill-posed');
-    }
-  }
-
-  const { durations, durIdxByOption } = durationModel(inst);
-  const durCounts = new Array<number>(durations.length).fill(0);
-  const S = inst.timeCapacityPerSlot;
-
-  const allocation = new Array<number>(n).fill(0);
+  const model = durationModel(inst);
   let feasibleCount = 0;
   let evaluatedCount = 0;
   let bestFloat = -Infinity;
-  // Scores travel with the finalists so a new best can evict the entries that are no longer near-ties of it.
-  // The list is uncapped: a cap let arrival order drop the exact optimum.
-  // Regression: random-multi/8 previously returned 5.3e-9 instead of 5.8e-7.
+  // Everything within the slop of the best so far. Not capped: when all candidates are near-ties, a cap keeps the first
+  // ones to arrive and can drop the optimum.
   let finalists: { allocation: number[]; score: number }[] = [];
 
-  const isMaximal = (fuelLeft: number): boolean => {
-    for (let i = 0; i < n; i++) {
-      const opt = inst.options[i];
-      if (opt.actualTime <= 0) continue;
-      if (opt.actualFuel > fuelLeft + EPS) continue;
-      const dj = durIdxByOption[i];
+  const isMaximal = (durCounts: number[], fuelLeft: number): boolean =>
+    !inst.options.some((opt, i) => {
+      if (opt.actualTime <= 0 || opt.actualFuel > fuelLeft + EPS) return false;
+      const dj = model.durIdxByOption[i];
       durCounts[dj] += 1;
-      const canAdd = packableInto3Bins(durCounts, durations, S);
+      const canAdd = packableInto3Bins(durCounts, model.durations, inst.timeCapacityPerSlot);
       durCounts[dj] -= 1;
-      if (canAdd) return false;
+      return canAdd;
+    });
+
+  forEachFeasible(inst, model, (allocation, durCounts, fuelLeft) => {
+    feasibleCount++;
+    if (!isMaximal(durCounts, fuelLeft)) return true;
+    const score = evaluateAllocationJointFloat(inst, allocation);
+    evaluatedCount++;
+    if (score > bestFloat) {
+      bestFloat = score;
+      finalists = finalists.filter(f => f.score > bestFloat - RANKING_SLOP_JOINT);
     }
+    if (score > bestFloat - RANKING_SLOP_JOINT) finalists.push({ allocation: allocation.slice(), score });
     return true;
-  };
-
-  const walk = (i: number, fuelLeft: number) => {
-    if (i === n) {
-      feasibleCount++;
-      if (!isMaximal(fuelLeft)) {
-        return;
-      }
-      const jointProbability = evaluateAllocationJointFloat(inst, allocation);
-      evaluatedCount++;
-      if (jointProbability > bestFloat) {
-        bestFloat = jointProbability;
-        finalists = finalists.filter(f => f.score > bestFloat - RANKING_SLOP_JOINT);
-      }
-      if (jointProbability > bestFloat - RANKING_SLOP_JOINT) {
-        finalists.push({ allocation: allocation.slice(), score: jointProbability });
-      }
-      return;
-    }
-    const opt = inst.options[i];
-    const dj = durIdxByOption[i];
-    const base = durCounts[dj];
-    const maxK = Math.min(
-      opt.actualFuel > 0 ? Math.floor(fuelLeft / opt.actualFuel) : Infinity,
-      maxByPacking(opt.actualTime, S)
-    );
-    for (let k = 0; k <= maxK; k++) {
-      durCounts[dj] = base + k;
-      if (k > 0 && !packableInto3Bins(durCounts, durations, S)) {
-        break;
-      }
-      allocation[i] = k;
-      walk(i + 1, fuelLeft - k * opt.actualFuel);
-    }
-    durCounts[dj] = base;
-    allocation[i] = 0;
-  };
-
-  walk(0, inst.fuelCapacity);
+  });
 
   const best: BruteForceJointResult = {
     bestJointProbability: 0,
-    bestAllocation: new Array<number>(n).fill(0),
+    bestAllocation: new Array<number>(inst.options.length).fill(0),
     bestPerTarget: [],
     feasibleCount,
     evaluatedCount,
   };
-  for (const { allocation: candidate } of finalists) {
-    const exact = evaluateAllocationJoint(inst, candidate);
+  for (const { allocation } of finalists) {
+    const exact = evaluateAllocationJoint(inst, allocation);
     if (exact.jointProbability > best.bestJointProbability) {
       best.bestJointProbability = exact.jointProbability;
-      best.bestAllocation = candidate;
+      best.bestAllocation = allocation;
       best.bestPerTarget = exact.perTarget;
     }
   }

@@ -1,42 +1,35 @@
-// The day structure a sleep-aware problem is cut from, and the per-day fit rows' coefficients. See SPEC.md
-// section 10.
+// The day structure of a problem with a sleep window, and the coefficients of the MILP rows that read it. See SPEC.md
+// sections 10, 14 and 17.
 
 import { DAY_SECONDS, type SleepWindow } from './types';
 
-// One slot's horizon as the layout and the fit rows see it: `nights` sleep windows, each closing a waking
-// window of `wakingSeconds`, then a trailing partial day of `tailSeconds` (0 for a whole-day horizon). Times are
-// on the player's regular day, from the wake-up at or before the plan's start (SPEC.md section 17): the plan runs
-// from `wakeOffsetSeconds` to `horizonSeconds`, and the first `wakeOffsetSeconds` of the first waking window are a
-// busy block no launch can use. With the plan starting at wake-up, the offset is 0 and these are the plan's own
-// seconds.
+// One slot's horizon as the layout and the fit rows see it: `nights` waking windows, each closed by a sleep window,
+// then a partial day of `tailSeconds`. Times are on the player's regular day, from the wake-up at or before the plan's
+// start, or from the first wake-up after it when the plan starts in the night (SPEC.md section 17).
 export interface DaySchedule {
   sleepSeconds: number;
   wakingSeconds: number;
-  // The end of the plan, on the regular day: `planHorizonSeconds + wakeOffsetSeconds`.
+  // The end of the plan, on the regular day.
   horizonSeconds: number;
   // The plan's own horizon, `SleepWindow.horizonSeconds`, which the verifier reads.
   planHorizonSeconds: number;
-  // The busy block: the waking seconds of the first window spent before the plan starts. The wake offset when the
-  // player is awake at the start, 0 when they are in the night.
+  // The busy block: the seconds of the first waking window that passed before the plan started, which no launch can
+  // use. 0 when the plan starts at a wake-up or in the night.
   wakeOffsetSeconds: number;
-  // When the plan starts in the night: what is left of it, `D - x` (SPEC.md section 17), and the schedule is the
-  // regular day from the wake-up that ends it, which is `firstNightSeconds` into the plan. 0 otherwise.
+  // What is left of the night the plan starts in. 0 when it starts in a waking window.
   firstNightSeconds: number;
   nights: number;
-  // Waking windows the horizon touches, a partial trailing one included: `ceil(H / D)`.
+  // Waking windows the horizon touches, a partial last one included.
   windows: number;
+  // Waking seconds of the partial last day; 0 for a horizon of whole days.
   tailSeconds: number;
 }
 
-// `wakingCapacity` and `nightsPerSlot` are the problem's `timeCapacityPerSlot` and `nightsPerSlot`, which the
-// caller derives from the same horizon. Each is also capped by what the horizon itself has room for, so a
-// caller whose three fields disagree gets a schedule no larger than any of them says, and the layout never
-// places a launch past what the horizon allows. With a wake offset the slot is the regular day's from its
-// wake-up: the busy block's seconds join the waking capacity, and its horizon is the plan's plus the offset.
+// `wakingCapacity` and `nightsPerSlot` are the problem's `timeCapacityPerSlot` and `nightsPerSlot`, which the caller
+// derives from the same horizon. When the three disagree, the schedule is no larger than any of them says.
 export function daySchedule(sleep: SleepWindow, wakingCapacity: number, nightsPerSlot: number): DaySchedule {
   const wakingSeconds = DAY_SECONDS - sleep.sleepSeconds;
   const wake = sleep.wakeOffsetSeconds ?? 0;
-  // In the night at the start, the schedule starts at the next wake-up, with no busy block.
   const firstNightSeconds = wake > wakingSeconds ? DAY_SECONDS - wake : 0;
   const offset = firstNightSeconds > 0 ? 0 : wake;
   const horizonSeconds =
@@ -60,17 +53,16 @@ export function daySchedule(sleep: SleepWindow, wakingCapacity: number, nightsPe
   };
 }
 
-// The largest `q` a fit row is written for. A class that fits more often than this per window still gets a
-// row, at `q = FIT_Q_CAP`: `u^(q)` is a valid inequality for every `q`, it is only weaker for a small one.
+// The largest `q` a fit row is written for. A class that fits a window more often still gets a row, at this `q`: the
+// row is valid for every `q`, and only weaker for a smaller one.
 export const FIT_Q_CAP = 96;
 
-// Within this of a whole number, `(q + 1) * x` is read as one: `x` is a float quotient, and a launch exactly
-// `W / (q + 1)` long must take the branch that is exact there rather than the step just below it.
+// `(q + 1) * x` within this of a whole number counts as whole. `x` is a float quotient, and a launch exactly
+// `W / (q + 1)` long must take the whole-number branch of `fitCoefficient`.
 export const FIT_INTEGER_TOL = 1e-9;
 
-// The `q` values the fit rows are written for: one per distinct `floor(W / seconds)` among daytime classes
-// with a duration, capped at `FIT_Q_CAP`, ascending. A class that does not fit a window at all gives 0 and
-// no row.
+// The `q` values the fit rows are written for, ascending: one per distinct `floor(W / seconds)` among daytime classes
+// with a duration, capped at `FIT_Q_CAP`. A class too long for a waking window gives no row.
 export function fitQs(
   classSeconds: readonly number[],
   classNights: readonly number[],
@@ -85,11 +77,9 @@ export function fitQs(
   return [...qs].sort((a, b) => a - b);
 }
 
-// A class's coefficient in fit row `q`. Daytime: Fekete and Schepers' dual feasible function `u^(q)` of
-// `x = seconds / W`, which is `x` where `(q + 1) * x` is whole and `floor((q + 1) * x) / q` elsewhere, so the
-// launches flown inside any one waking window sum to at most 1. Overnight over `m` nights: `m - 1`, the
-// waking windows it flies straight through, which no daytime launch can use. A zero-second daytime launch
-// takes no room and costs 0.
+// A class's coefficient in fit row `q` (SPEC.md section 10). A daytime class gets Fekete and Schepers' dual feasible
+// function of `x = seconds / W`, under which the launches flown inside any one waking window sum to at most 1. An
+// overnight class gets the waking windows it flies straight through, which no daytime launch can use.
 export function fitCoefficient(seconds: number, nights: number, wakingSeconds: number, q: number): number {
   if (nights > 0) return nights - 1;
   if (!(seconds > 0)) return 0;
@@ -98,34 +88,35 @@ export function fitCoefficient(seconds: number, nights: number, wakingSeconds: n
   return Math.abs(y - Math.round(y)) <= FIT_INTEGER_TOL ? x : Math.floor(y) / q;
 }
 
-// The latest moment at or before `t` (seconds from wake-up on day 0) at which the player is awake: `t` itself
-// when it falls in a waking window, the bedtime before it when it falls in a night. Every launch happens while
-// awake, so a launch at or before `t` is at or before this. See SPEC.md section 13.
+// The latest moment at or before `t` at which the player is awake: `t` itself in a waking window, and in a night the
+// bedtime before it. `t` is on the regular day, as are all times below unless they say otherwise.
 export function lastWakingInstant(t: number, wakingSeconds: number): number {
   const day = Math.floor(t / DAY_SECONDS);
   return day * DAY_SECONDS + Math.min(t - day * DAY_SECONDS, wakingSeconds);
 }
 
-// The waking seconds in `[0, t]`: each whole day's waking window, and as much of the last one as `t` reaches.
+// The waking seconds in `[0, t]`.
 export function wakingSecondsBefore(t: number, wakingSeconds: number): number {
   const day = Math.floor(t / DAY_SECONDS);
   return day * wakingSeconds + Math.min(t - day * DAY_SECONDS, wakingSeconds);
 }
 
-// The 2x window as the window rows read it under a sleep window (SPEC.md section 14): `latest`, the last waking
-// instant at or before its end; the `nights` that fall wholly before that instant; the waking seconds before it,
-// `waking`, which is `latest - nights * S`; and `partial`, the part of the waking window `latest` falls in that
-// lies before it (a whole waking window when the window closes in a night). On the regular day from the wake-up at
-// or before the plan's start (SPEC.md section 17): the window closes at `eventWindowSeconds + wakeOffset`, and the
-// waking seconds are the plan's, after the busy block; `partial` still counts the busy block when the window closes
-// on the first day, which is how the window's fit rows read it. With no offset every figure is the plan's own.
+// The 2x window as the window rows read it under a sleep window (SPEC.md section 14). No launch goes up asleep, so what
+// counts is the last waking instant at or before the close.
 export interface WindowShape {
+  // That instant.
   latest: number;
+  // Nights that fall wholly before it.
   nights: number;
+  // The plan's own waking seconds before it: the busy block of a wake offset is left out.
   waking: number;
+  // How much of the waking window it falls in lies before it. On the first day this counts the busy block, which is
+  // how the window's fit rows read it (SPEC.md section 17).
   partial: number;
 }
 
+// `eventWindowSeconds` counts from the plan's start, or from the first wake-up when the plan starts in the night.
+// `wakeOffset` is where that instant falls on the regular day.
 export function windowShape(eventWindowSeconds: number, wakingSeconds: number, wakeOffset = 0): WindowShape {
   const latest = lastWakingInstant(eventWindowSeconds + wakeOffset, wakingSeconds);
   const nights = Math.floor(latest / DAY_SECONDS);
@@ -137,12 +128,10 @@ export function windowShape(eventWindowSeconds: number, wakingSeconds: number, w
   };
 }
 
-// The fewest waking seconds a block of `block` seconds can hold when it starts awake at or after `earliest` and at
-// or before `latest`: what a doubled launch, which must go up inside the window, takes out of its slot's waking
-// seconds at the least (SPEC.md section 14). `earliest` is the plan's start on the regular day, its wake offset
-// (section 17). The waking seconds of `[t, t + block]` are piecewise linear in `t`, so the least is at a start the
-// window allows that is also a wake-up, a bedtime, `latest`, `earliest`, or a start that puts the block's end on a
-// wake-up or a bedtime.
+// The fewest waking seconds a block of `block` seconds can hold when it starts awake between `earliest` and `latest`:
+// the least a doubled launch, which must go up inside the window, takes out of its slot (SPEC.md section 14). The
+// waking seconds held are piecewise linear in the start, so the least is at an end or a breakpoint: `earliest`,
+// `latest`, a wake-up, a bedtime, or a start that puts the block's end on a wake-up or a bedtime.
 export function leastWakingIn(block: number, latest: number, wakingSeconds: number, earliest = 0): number {
   const D = DAY_SECONDS;
   const held = (t: number) => wakingSecondsBefore(t + block, wakingSeconds) - wakingSecondsBefore(t, wakingSeconds);
@@ -153,8 +142,7 @@ export function leastWakingIn(block: number, latest: number, wakingSeconds: numb
   }
   let least = Infinity;
   for (const raw of starts) {
-    // Read to a microsecond, so a start float arithmetic puts a hair outside the window or past bedtime still
-    // counts; held there, it differs from the exact start's by as little.
+    // The slack keeps a start that float arithmetic puts a hair outside the window or past bedtime.
     if (!(raw >= earliest - WINDOW_TOL && raw <= latest + WINDOW_TOL)) continue;
     const t = Math.min(Math.max(raw, earliest), latest);
     if (t - Math.floor(t / D) * D > wakingSeconds + WINDOW_TOL) continue;
@@ -163,6 +151,6 @@ export function leastWakingIn(block: number, latest: number, wakingSeconds: numb
   return least;
 }
 
-// Slack on `leastWakingIn`'s starts, and what a doubled launch's charge is rounded down by so that it never
-// exceeds the least exactly (SPEC.md section 14): a microsecond, the verifier's own tolerance.
+// Slack on `leastWakingIn`'s starts, in seconds, and what `slotCharge` (`milp.ts`) rounds a doubled launch's charge
+// down by so that float error never takes it past that least. The same as the verifier's tolerance.
 export const WINDOW_TOL = 1e-6;

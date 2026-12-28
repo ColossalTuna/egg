@@ -1,4 +1,5 @@
-// STA-12: a request that could not be posted to the worker used to stay in the client's `pending` map.
+// STA-12: when posting a request to the worker threw, its entry stayed in the client's `pending` map for good. The
+// request has to fail with the cause and leave no entry.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createOptimizerClient } from 'lib/mission-optimizer/optimizer-client';
@@ -39,9 +40,9 @@ const input = {
 } as never;
 
 describe('STA-12 optimizer-client pending cleanup', () => {
-  it('does not leave an entry in pending when postMessage throws', async () => {
+  it('leaves no pending entry when postMessage throws', async () => {
     vi.stubGlobal('Worker', FakeWorker);
-    // Capture the entry the client stores in its private `pending` Map.
+    // Records the entries the client puts in its private `pending` map.
     const entries: Array<{ reject: (e: Error) => void }> = [];
     const realSet = Map.prototype.set;
     vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, k: unknown, v: unknown) {
@@ -52,19 +53,19 @@ describe('STA-12 optimizer-client pending cleanup', () => {
     });
 
     const client = createOptimizerClient();
-    // Spawn the worker with a harmless first call so we can flag the next post as failing.
+    // The first call starts the worker, so that the next post can be made to fail.
     const first = client.run(input);
     first.catch(() => {});
     const w = FakeWorker.instances[0];
     w.failNext = true;
-    await expect(client.run(input)).rejects.toThrow(/could not be cloned/); // cause is named
+    await expect(client.run(input)).rejects.toThrow(/could not be cloned/);
     vi.restoreAllMocks();
 
     expect(entries.length).toBe(2);
     const leaked = entries[1];
     const leakedReject = vi.fn();
     leaked.reject = leakedReject;
-    // Worker dies: onerror rejects every entry still in pending.
+    // A worker crash rejects every entry that is still pending.
     w.onerror!({ message: 'worker crashed' });
     expect(leakedReject).not.toHaveBeenCalled();
     await expect(first).rejects.toThrow(/worker crashed/);

@@ -1,14 +1,15 @@
-// Exact 3-slot packing feasibility, owned by the harness and never shared with production, which has no packer.
-// `counts[j]` missions of length `durations[j]` are feasible iff they partition into `slots` groups summing to at most `capacity` each.
+// Exact packing feasibility for the arena. Imports nothing; production has no packer to compare it with.
 
 const EPS = 1e-9;
 
 export type PackVerdict = 'packs' | 'infeasible' | 'undecided';
 
-// How much search a verdict may cost. Raising it can only turn `undecided` into a decision; it never
-// moves `packs` and `infeasible` between themselves, so the goalpost does not shift when it moves.
+// How much search a verdict may cost. A larger budget can only turn `undecided` into one of the other two.
 const DEFAULT_NODE_BUDGET = 50_000_000;
 
+const SHUFFLED_RESTARTS = 3;
+
+// Whether `counts[j]` missions of length `durations[j]` partition into `slots` groups of at most `capacity` each.
 export function packFeasible(
   durations: readonly number[],
   counts: readonly number[],
@@ -31,30 +32,20 @@ export function packFeasible(
     totalLoad += c * d;
     byDuration.set(d, (byDuration.get(d) ?? 0) + c);
   }
-  const active: number[] = [];
-  const dur: number[] = [];
-  const cnt: number[] = [];
-  for (const [d, c] of byDuration) {
-    active.push(dur.length);
-    dur.push(d);
-    cnt.push(c);
-  }
-  durations = dur;
-  counts = cnt;
+  // One group per distinct duration.
+  const lengths = [...byDuration.keys()];
+  const amounts = [...byDuration.values()];
 
   if (totalLoad > slots * capacity + EPS) return 'infeasible';
   let oversized = 0;
-  for (const j of active) {
-    if (durations[j] > capacity / 2 + EPS) oversized += counts[j];
-  }
+  lengths.forEach((d, j) => {
+    if (d > capacity / 2 + EPS) oversized += amounts[j];
+  });
   if (oversized > slots) return 'infeasible';
-  if (active.length === 0) return 'packs';
+  if (lengths.length === 0) return 'packs';
 
   let nodes = 0;
   let exhausted = false;
-
-  const items: number[] = [];
-  for (const j of active) for (let k = 0; k < counts[j]; k++) items.push(durations[j]);
 
   const chargeNode = (): boolean => {
     if (exhausted) return false;
@@ -65,7 +56,6 @@ export function packFeasible(
     return true;
   };
 
-  // First-fit-decreasing and best-fit-decreasing over the same order.
   const greedyPack = (order: readonly number[], fit: 'first' | 'best'): boolean => {
     const loads = new Array<number>(slots).fill(0);
     for (const it of order) {
@@ -90,7 +80,11 @@ export function packFeasible(
     return true;
   };
 
-  const descending = items.slice().sort((a, b) => b - a);
+  const items: number[] = [];
+  lengths.forEach((d, j) => {
+    for (let k = 0; k < amounts[j]; k++) items.push(d);
+  });
+  const descending = items.sort((a, b) => b - a);
   if (greedyPack(descending, 'best')) return 'packs';
   if (exhausted) return 'undecided';
   if (greedyPack(descending, 'first')) return 'packs';
@@ -98,14 +92,14 @@ export function packFeasible(
 
   let seed = 0x2545f491;
   const nextRand = (): number => {
-    // xorshift32; deterministic, no `Math.random`.
+    // xorshift32, so that a verdict is reproducible.
     seed ^= seed << 13;
     seed ^= seed >>> 17;
     seed ^= seed << 5;
     seed |= 0;
     return ((seed >>> 0) % 0x100000000) / 0x100000000;
   };
-  for (let restart = 0; restart < 3; restart++) {
+  for (let restart = 0; restart < SHUFFLED_RESTARTS; restart++) {
     const shuffled = descending.slice();
     for (let i = shuffled.length - 1; i > 0; i--) {
       const k = Math.floor(nextRand() * (i + 1));
@@ -115,31 +109,28 @@ export function packFeasible(
     if (exhausted) return 'undecided';
   }
 
-  // Longest first, except that the largest count is pinned last: the final group is decided by
-  // arithmetic in `place` rather than enumerated, so it is the one whose count would cost most.
+  // Longest first, except that the group with the most missions goes last: `place` decides the last group by arithmetic
+  // rather than by enumeration.
   let last = 0;
-  for (let j = 1; j < counts.length; j++) {
-    if (counts[j] > counts[last] || (counts[j] === counts[last] && durations[j] < durations[last])) last = j;
+  for (let j = 1; j < amounts.length; j++) {
+    if (amounts[j] > amounts[last] || (amounts[j] === amounts[last] && lengths[j] < lengths[last])) last = j;
   }
-  active.sort((a, b) => (a === last ? 1 : b === last ? -1 : durations[b] - durations[a]));
+  const active = lengths.map((_, j) => j).sort((a, b) => (a === last ? 1 : b === last ? -1 : lengths[b] - lengths[a]));
 
   const remaining = new Array<number>(active.length + 1).fill(0);
   for (let t = active.length - 1; t >= 0; t--) {
-    remaining[t] = remaining[t + 1] + counts[active[t]] * durations[active[t]];
+    remaining[t] = remaining[t + 1] + amounts[active[t]] * lengths[active[t]];
   }
 
   const seenInfeasible = new Set<string>();
 
-  // `loads` stays sorted ascending: it breaks the slot-permutation symmetry and makes the memo key canonical.
+  // Whether groups `t` onward fit on top of `loads`, which stays sorted so that slots loaded alike share a memo key.
   const place = (t: number, loads: number[]): boolean => {
     if (t === active.length) return true;
-    if (++nodes > nodeBudget) {
-      exhausted = true;
-      return false;
-    }
+    if (!chargeNode()) return false;
 
     const j = active[t];
-    const d = durations[j];
+    const d = lengths[j];
 
     let room = 0;
     for (const l of loads) room += capacity - l;
@@ -148,21 +139,18 @@ export function packFeasible(
     if (t === active.length - 1) {
       let fits = 0;
       for (const l of loads) fits += Math.floor((capacity - l + EPS) / d);
-      return fits >= counts[j];
+      return fits >= amounts[j];
     }
 
-    // Exact loads, not rounded. The memo records infeasibility, so two distinct states sharing a key
-    // would report a packable plan as infeasible; durations are mission seconds and routinely fractional.
+    // Unrounded, because durations are often fractional: two states sharing a key would make a packable plan
+    // infeasible.
     const key = `${t}|${loads.join(',')}`;
     if (seenInfeasible.has(key)) return false;
 
     const perSlot = new Array<number>(loads.length).fill(0);
     const fill = (s: number, left: number): boolean => {
-      // Charged here too, not just in `place`, or `nodeBudget` does not bound the search.
-      if (++nodes > nodeBudget) {
-        exhausted = true;
-        return false;
-      }
+      // Charged here as well as in `place`, or `nodeBudget` would not bound the search.
+      if (!chargeNode()) return false;
       if (s === loads.length - 1) {
         if (loads[s] + left * d > capacity + EPS) return false;
         perSlot[s] = left;
@@ -180,7 +168,7 @@ export function packFeasible(
       return false;
     };
 
-    if (fill(0, counts[j])) return true;
+    if (fill(0, amounts[j])) return true;
     if (exhausted) return false;
 
     seenInfeasible.add(key);
@@ -193,13 +181,10 @@ export function packFeasible(
   return packs ? 'packs' : 'infeasible';
 }
 
-// Several budgets per slot at once: launch class `j` costs `costs[j][r]` of budget `r`, and each slot holds at most
-// `capacities[r]` of each. The harness states a sleep window as two budgets (waking seconds, nights) and a 2x
-// capacity window as two more (`event` seconds against the window, `overhang` launches against one), and asks
-// this whether one arrangement satisfies them all; they interact, so they are decided in one search. A launch
-// costing nothing of any budget is free; one costing anything is not (a short ship launched at bedtime costs no
-// waking time and still a night; a zero-second `overhang` still takes the slot's one). `packFeasible` above
-// stays the one-dimensional rule.
+// The same question with several budgets per slot, which one arrangement has to satisfy together: `counts[j]` launches
+// of class `j` each cost `costs[j][r]` of budget `r`, and a slot holds at most `capacities[r]` of it. The harness
+// states a sleep window as two budgets (waking seconds, nights) and a 2x window as two more (`event` seconds,
+// `overhang` launches).
 export function packFeasibleBudgets(
   costs: readonly (readonly number[])[],
   counts: readonly number[],
@@ -210,7 +195,7 @@ export function packFeasibleBudgets(
   const R = capacities.length;
   const caps = capacities.map(c => (c > 0 ? c : 0));
 
-  // Merge equal cost vectors, so the search's branching does not depend on how the caller split them.
+  // Classes with equal costs are merged, so the search does not depend on how the caller split them.
   const byClass = new Map<string, { cost: number[]; c: number }>();
   const totals = new Array<number>(R).fill(0);
   for (let j = 0; j < costs.length; j++) {
@@ -278,8 +263,7 @@ export function packFeasibleBudgets(
     return true;
   };
 
-  // Largest combined share first; then, per budget, largest on that budget first, the others breaking ties in
-  // budget order. With two budgets these are the combined, seconds-first and nights-first orders.
+  // Largest on budget `first` first, the other budgets breaking ties in order.
   const byBudget = (first: number) => (a: number, b: number) => {
     const d = cls[b].cost[first] - cls[a].cost[first];
     if (d !== 0) return d;
@@ -300,8 +284,7 @@ export function packFeasibleBudgets(
     if (exhausted) return 'undecided';
   }
 
-  // The exact search, shaped like the one-dimensional one: class by class, largest share first, the
-  // largest count pinned last and decided by arithmetic.
+  // The exact search, as in `packFeasible`: largest combined share first, and the class with the most launches last.
   const active = cls.map((_, k) => k);
   let last = 0;
   for (let k = 1; k < cls.length; k++) {
@@ -331,8 +314,7 @@ export function packFeasibleBudgets(
 
   const seenInfeasible = new Set<string>();
 
-  // `loads` is a list of per-slot budget vectors kept in lexicographic order: the slot-permutation symmetry break,
-  // and what makes the memo key canonical.
+  // `loads` holds one vector of spent budgets per slot, in lexicographic order.
   const place = (t: number, loads: number[][]): boolean => {
     if (t === active.length) return true;
     if (!chargeNode()) return false;

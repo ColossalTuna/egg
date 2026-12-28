@@ -1,7 +1,5 @@
-// Comma-separated encoding for the tank planner's target artifact id(s) in
-// the `tank/:tankPlannerArtifactId/` route param. A single id serializes to
-// exactly the same string as before (no trailing comma, no wrapping), so
-// existing bookmarked single-artifact deep links keep resolving unchanged.
+// The optimizer's artifact ids in the `/tank/:tankPlannerArtifactId/` route param, comma-separated. This format is
+// fixed: shared and bookmarked links use it.
 
 export function parseTankIds(param: string | undefined | null): string[] {
   if (!param) return [];

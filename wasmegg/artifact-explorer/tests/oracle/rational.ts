@@ -1,4 +1,4 @@
-// Exact rational arithmetic over BigInt for the oracle's simplex solver.
+// Exact rational arithmetic over BigInt, for the oracle's simplex.
 
 function gcd(a: bigint, b: bigint): bigint {
   a = a < 0n ? -a : a;
@@ -67,7 +67,7 @@ export class Frac {
     return new Frac(-this.n, this.d);
   }
 
-  // sign of (this - o)
+  // The sign of `this - o`.
   cmp(o: Frac): number {
     const lhs = this.n * o.d;
     const rhs = o.n * this.d;
@@ -91,7 +91,7 @@ export class Frac {
     if (Number.isFinite(q)) {
       return q;
     }
-    // fall back to scaled BigInt division for huge components
+    // A component past the double range: divide in BigInt, to 18 decimal places.
     const scaled = (this.n * 10n ** 18n) / this.d;
     return Number(scaled) / 1e18;
   }
