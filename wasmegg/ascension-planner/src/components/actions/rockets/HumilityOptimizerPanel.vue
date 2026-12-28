@@ -367,13 +367,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
 import { fuelTankSizes, iconURL } from 'lib';
-import { finalizeSolutions, formatProbabilityForDisplay, solutionView } from 'lib/mission-optimizer';
-import { createOptimizerClient, type OptimizerClient } from 'lib/mission-optimizer/optimizer-client';
+import { formatProbabilityForDisplay, solutionView } from 'lib/mission-optimizer';
 import { EFFORT_LEVELS, EFFORT_META } from 'lib/mission-optimizer/effort';
 import { scheduleArgsOf } from 'lib/mission-optimizer/schedule-settings';
+import { useOptimizerSolve } from 'lib/mission-optimizer/useOptimizerSolve';
 import { getSimulationContext } from 'lib/planners/engine/adapter';
 import { fuelForLaunches } from 'lib/planners/rockets/launches';
 import InlineSpinner from 'ui/components/planners/InlineSpinner.vue';
@@ -502,72 +502,37 @@ const posed = computed(
     (settings.value?.targetIds.length ?? 0) > 0
 );
 
-const computing = ref(false);
-const error = ref('');
-
-// Created on the first solve, so that opening the panel starts no worker.
-let client: OptimizerClient | null = null;
-// Goes up whenever a running solve is out of date, so its result is dropped.
-let generation = 0;
-let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-
-async function solve() {
-  const mine = ++generation;
-  const visit = current.value?.visit;
-  const asked = settings.value;
-  const player = store.player;
-  const asking = question.value;
-  const key = questionKey.value;
-  if (!visit || !asked || !player) {
-    computing.value = false;
-    return;
-  }
-  try {
-    const request = buildRequest(visit, asked, player, gemBudget.value);
-    if (!request) return;
-    const solutions = await (client ??= createOptimizerClient()).run(request.input);
-    if (mine !== generation) return;
-    if (solutions === null) return; // superseded, or the client was terminated
-    const [solution] = finalizeSolutions(solutions, request.input.recipeDag);
-    if (!solution) throw new Error('the optimizer returned no plan');
-    store.solved = {
-      visitId: visit.visitId,
-      question: asking,
-      key,
-      solution,
-      timeSeconds: request.timeSeconds,
-      gemBudget: request.gemBudget,
-      gemCost: projectSolvedVisit({ visit, solution }).gemCost,
-      earned: request.gemBudget,
-      player,
-    };
-  } catch (err) {
-    if (mine !== generation) return;
-    error.value = err instanceof Error ? err.message : String(err);
-    store.solved = null;
-  } finally {
-    if (mine === generation) computing.value = false;
-  }
-}
-
-watch(
-  [questionKey, posed],
-  () => {
-    ++generation;
-    clearTimeout(debounceTimer);
-    error.value = '';
-    // The store may still hold the answer from before the panel was unmounted.
-    computing.value = posed.value && store.solved?.key !== questionKey.value;
-    if (computing.value) debounceTimer = setTimeout(solve, 250);
+const { computing, error } = useOptimizerSolve({
+  sources: [questionKey, posed],
+  onChange() {
     if (posed.value && current.value) store.pin(current.value.visit);
+    // The store may still hold the answer from before the panel was unmounted.
+    return posed.value && store.solved?.key !== questionKey.value;
   },
-  { immediate: true }
-);
-
-onUnmounted(() => {
-  ++generation;
-  clearTimeout(debounceTimer);
-  client?.terminate();
+  begin() {
+    const visit = current.value?.visit;
+    const player = store.player;
+    const request = visit && settings.value && player && buildRequest(visit, settings.value, player, gemBudget.value);
+    if (!request) return null;
+    const asked = { visitId: visit.visitId, question: question.value, key: questionKey.value, player };
+    return {
+      input: request.input,
+      onAnswer([solution]) {
+        if (!solution) throw new Error('the optimizer returned no plan');
+        store.solved = {
+          ...asked,
+          solution,
+          timeSeconds: request.timeSeconds,
+          gemBudget: request.gemBudget,
+          gemCost: projectSolvedVisit({ visit, solution }).gemCost,
+          earned: request.gemBudget,
+        };
+      },
+    };
+  },
+  onError() {
+    store.solved = null;
+  },
 });
 
 // The last answer for this visit, shown dimmed while a newer question is being solved.

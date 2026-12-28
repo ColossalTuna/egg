@@ -2,14 +2,12 @@
 // the answer into what the planner stages. This module pulls in the loot dataset, so only the lazily loaded optimizer
 // panel may import it.
 
-import { ei, fuelTankSizes, getCraftingLevelFromXp, type ShipsConfig } from 'lib';
-import { buildRecipeDag, computeCraftUnitPrices, computeOwnedStock } from 'lib/mission-optimizer';
-import { EFFORT_LAUNCH_PERIOD_SECONDS } from 'lib/mission-optimizer/effort';
-import { fuelingRateOfLevel } from 'lib/mission-optimizer/fueling';
+import { ei, getCraftingLevelFromXp, type ShipsConfig } from 'lib';
+import { buildRecipeDag } from 'lib/mission-optimizer';
 import type { OptimizerRequestInput } from 'lib/mission-optimizer/optimizer-client';
+import { buildOptimizerRequest, launchMenu } from 'lib/mission-optimizer/optimizer-request';
 import { launchTotals } from 'lib/mission-optimizer/optimizer-views';
 import type { PlayerData } from 'lib/mission-optimizer/player-data';
-import { enumerateLaunchOptions } from 'lib/mission-optimizer/problem-inputs';
 import { scheduleArgsOf } from 'lib/mission-optimizer/schedule-settings';
 import type { OptimizerSolution } from 'lib/mission-optimizer/types';
 
@@ -50,23 +48,19 @@ export function buildRequest(
   return {
     timeSeconds,
     gemBudget,
-    input: {
-      options: enumerateLaunchOptions(config, recipeDag, EFFORT_LAUNCH_PERIOD_SECONDS[settings.effort]),
+    input: buildOptimizerRequest({
+      targetIds: settings.targetIds,
       recipeDag,
-      desiredArtifactNodeIds: [...settings.targetIds],
-      fuelCapacity: fuelTankSizes[visit.tankLevel],
-      // Absent: only `fuelCapacity` applies, and the optimizer splits it across the eggs as it likes.
-      fuelByEggCapacity: settings.fuelBudget === 'banked' ? new Map(visit.fuelByEgg) : undefined,
-      fuelingRate: fuelingRateOfLevel(visit.tankLevel),
-      timeCapacityPerSlot: timeSeconds,
-      ...schedule,
-      ownedStock: computeOwnedStock(player.inventory, settings.targetIds, recipeDag),
-      // Absent: no cap.
+      options: launchMenu(config, recipeDag, settings.effort),
+      inventory: player.inventory,
+      tankLevel: visit.tankLevel,
+      // Absent: only the tank's size applies, and the optimizer splits it across the eggs as it likes.
+      fuelByEgg: settings.fuelBudget === 'banked' ? new Map(visit.fuelByEgg) : undefined,
+      timeSeconds,
+      schedule,
       gemBudget: settings.gemLimit === 'plan' ? gemBudget : undefined,
-      craftBudget: settings.capCrafting
-        ? { capacity: player.goldenEggs, unitPrices: computeCraftUnitPrices(recipeDag, player.inventory) }
-        : undefined,
-    },
+      craftingBudget: settings.capCrafting ? player.goldenEggs : undefined,
+    }),
   };
 }
 

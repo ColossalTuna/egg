@@ -111,22 +111,10 @@ import {
 } from '@/store';
 import { formatBudgetValue } from '@/store/budget-input';
 import { EFFORT_LAUNCH_PERIOD_SECONDS, type EffortLevel } from 'lib/mission-optimizer/effort';
-import { fuelingRateOfLevel } from 'lib/mission-optimizer/fueling';
-import {
-  buildRecipeDag,
-  computeOwnedStock,
-  computeInventoryTree,
-  computeCraftUnitPrices,
-  finalizeSolutions,
-  solutionView,
-  type OptimizerSolution,
-} from '@/lib';
-import { enumerateLaunchOptions } from 'lib/mission-optimizer/problem-inputs';
-import {
-  createOptimizerClient,
-  type OptimizerClient,
-  type OptimizerRequestInput,
-} from 'lib/mission-optimizer/optimizer-client';
+import { buildRecipeDag, computeInventoryTree, solutionView, type OptimizerSolution } from '@/lib';
+import type { OptimizerRequestInput } from 'lib/mission-optimizer/optimizer-client';
+import { buildOptimizerRequest, launchMenu } from 'lib/mission-optimizer/optimizer-request';
+import { useOptimizerSolve } from 'lib/mission-optimizer/useOptimizerSolve';
 import OptimizerSidebar from './optimizer/OptimizerSidebar.vue';
 import OptimizerInventoryPanel from './optimizer/OptimizerInventoryPanel.vue';
 import OptimizerSolutionCard from 'ui/components/mission-optimizer/OptimizerSolutionCard.vue';
@@ -213,10 +201,6 @@ export default defineComponent({
       await loadPlayer(id);
     };
 
-    const computing = ref(false);
-    const computeError = ref('');
-    const noAnswerMessage = ref('');
-    const computedResults = ref<OptimizerSolution[]>([]);
     const inputsValid = computed(() => timeBudgetValid.value && costBudgetsValid.value && !scheduleInvalid.value);
     // Names the first field that blocks a solve. Shown only while `inputsValid` is false.
     const invalidBudgetMessage = computed(() => {
@@ -228,12 +212,6 @@ export default defineComponent({
     // Stands for the inventory in `questionKey`: it is replaced whole, so counting replacements catches every change.
     const inventoryRevision = ref(0);
     watch(playerInventory, () => inventoryRevision.value++, { flush: 'sync' });
-    // The inputs the shown plan was solved with. The live ones can change while it is on screen.
-    const snapshot = shallowRef<{
-      time: number;
-      inventory: typeof playerInventory.value;
-      goldenEggs: number | null;
-    } | null>(null);
     // The parts of the ships config the solve reads, other than epic research. The rest (the drop-stats target
     // checkboxes and the only-Henners/Liners flags) changes no answer, so changing it does not re-solve.
     const solveShipsConfig = computed(() => {
@@ -267,6 +245,7 @@ export default defineComponent({
         valid: inputsValid.value,
       })
     );
+
     const recipeDag = computed(() =>
       buildRecipeDag(
         artifactIds.value,
@@ -276,111 +255,63 @@ export default defineComponent({
       )
     );
 
-    const playerOwnedStock = computed(() =>
-      computeOwnedStock(playerInventory.value, artifactIds.value, recipeDag.value)
-    );
+    // Apart from the rest of the request, so that editing a budget does not enumerate the menu again.
+    const options = computed(() => launchMenu(effectiveConfig.value, recipeDag.value, missionFilters.value.effort));
 
-    // Enumerated here, not in the worker, because it needs the loot dataset, which this bundle already loads. Separate
-    // from `computeInputs` so that editing a budget does not enumerate it again.
-    const launchMenu = computed(() =>
-      enumerateLaunchOptions(
-        effectiveConfig.value,
-        recipeDag.value,
-        EFFORT_LAUNCH_PERIOD_SECONDS[missionFilters.value.effort]
-      )
-    );
-
-    const craftUnitPrices = computed(() => computeCraftUnitPrices(recipeDag.value, playerInventory.value));
-
-    const computeInputs = computed<OptimizerRequestInput | null>(() => {
-      if (!inputsValid.value) return null;
-      const craftBudget =
-        effectiveCraftingBudget.value !== undefined
-          ? { capacity: effectiveCraftingBudget.value, unitPrices: craftUnitPrices.value }
-          : undefined;
-      return {
-        options: launchMenu.value,
-        recipeDag: recipeDag.value,
-        desiredArtifactNodeIds: [...artifactIds.value],
-        fuelCapacity: effectiveFuelTankCapacity.value,
-        fuelByEggCapacity: effectiveFuelByEggCapacity.value ?? undefined,
-        // From the tank level, even when the fuel budget is what the tank holds.
-        fuelingRate: fuelingRateOfLevel(effectiveTankLevel.value),
-        timeCapacityPerSlot: effectiveWaitTimeSeconds.value,
-        ...effectiveScheduleArgs.value,
-        ownedStock: playerOwnedStock.value,
-        gemBudget: effectiveGemBudget.value,
-        craftBudget,
-      };
-    });
-
-    // Created on the first solve, so a page that never solves loads no worker.
-    let client: OptimizerClient | null = null;
-    const optimizerClient = () => (client ??= createOptimizerClient());
-
-    let generation = 0;
-    let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-    async function runCompute() {
-      const requestGeneration = ++generation;
-      const input = computeInputs.value;
-      if (!input) {
-        computing.value = false;
-        return;
-      }
-      const key = questionKey.value;
-      const requestedSnapshot = {
-        time: input.timeCapacityPerSlot,
-        inventory: playerInventory.value,
-        goldenEggs: playerGoldenEggs.value,
-      };
-      const effort = missionFilters.value.effort;
-      computing.value = true;
-      computeError.value = '';
-      try {
-        const solutions = await optimizerClient().run(input);
-        if (requestGeneration !== generation || key !== questionKey.value || !inputsValid.value) return;
-        if (solutions === null) return;
-        snapshot.value = requestedSnapshot;
-        computedResults.value = finalizeSolutions(solutions, input.recipeDag);
-        const first = computedResults.value[0];
-        noAnswerMessage.value = first ? noAnswerReason(input, first, effort) : '';
-      } catch (err) {
-        if (requestGeneration !== generation) return;
-        computeError.value = err instanceof Error ? err.message : String(err);
-        noAnswerMessage.value = '';
-        computedResults.value = [];
-        snapshot.value = null;
-      } finally {
-        if (requestGeneration === generation) computing.value = false;
-      }
+    const noAnswerMessage = ref('');
+    const computedResults = ref<OptimizerSolution[]>([]);
+    // The inputs the shown plan was solved with. The live ones can change while it is on screen.
+    const snapshot = shallowRef<{
+      time: number;
+      inventory: typeof playerInventory.value;
+      goldenEggs: number | null;
+    } | null>(null);
+    function clearPlan() {
+      computedResults.value = [];
+      snapshot.value = null;
     }
 
-    watch(
-      [questionKey, loadingPlayer],
-      () => {
-        ++generation; // Discards the answer of a request already running.
-        clearTimeout(debounceTimer);
-        computeError.value = '';
+    const { computing, error: computeError } = useOptimizerSolve({
+      sources: [questionKey, loadingPlayer],
+      flush: 'sync',
+      onChange() {
         noAnswerMessage.value = '';
-        // The shown plan stays until the load ends, when this watcher fires again.
-        if (loadingPlayer.value) {
-          computing.value = false;
-          return;
-        }
-        computing.value = inputsValid.value;
-        if (computing.value) debounceTimer = setTimeout(runCompute, 250);
-        else {
-          computedResults.value = [];
-          snapshot.value = null;
-        }
+        // The shown plan stays until the load ends.
+        if (loadingPlayer.value) return false;
+        if (!inputsValid.value) clearPlan();
+        return inputsValid.value;
       },
-      { immediate: true, flush: 'sync' }
-    );
-
-    onUnmounted(() => {
-      ++generation;
-      clearTimeout(debounceTimer);
-      client?.terminate();
+      begin() {
+        const schedule = effectiveScheduleArgs.value;
+        if (!schedule) return null;
+        const input = buildOptimizerRequest({
+          targetIds: artifactIds.value,
+          recipeDag: recipeDag.value,
+          options: options.value,
+          inventory: playerInventory.value,
+          tankLevel: effectiveTankLevel.value,
+          fuelByEgg: effectiveFuelByEggCapacity.value ?? undefined,
+          timeSeconds: effectiveWaitTimeSeconds.value,
+          schedule,
+          gemBudget: effectiveGemBudget.value,
+          craftingBudget: effectiveCraftingBudget.value,
+        });
+        const requested = {
+          time: input.timeCapacityPerSlot,
+          inventory: playerInventory.value,
+          goldenEggs: playerGoldenEggs.value,
+        };
+        const effort = missionFilters.value.effort;
+        return {
+          input,
+          onAnswer(solutions) {
+            snapshot.value = requested;
+            computedResults.value = solutions;
+            noAnswerMessage.value = solutions[0] ? noAnswerReason(input, solutions[0], effort) : '';
+          },
+        };
+      },
+      onError: clearPlan,
     });
 
     const inventoryTrees = computed(() =>

@@ -8,16 +8,17 @@ with a legendary of **every** artifact the player selected. The artifact explore
 
 ## Pipeline
 
-1. On the main thread, the page builds the recipe DAG (`buildRecipeDag`), the owned stock (`computeOwnedStock`) and the
-   menu of launch options (`enumerateLaunchOptions`, `problem-inputs.ts`).
-2. `optimizer-client.ts` posts the request to the worker (`optimizer.worker.ts`), which calls `optimizeFull`
-   (`optimizer-core.ts`).
+1. On the main thread, the page builds the recipe DAG (`buildRecipeDag`) and the menu of launch options (`launchMenu`),
+   and `buildOptimizerRequest` (`optimizer-request.ts`) puts them in a request with the owned stock and the budgets.
+2. `useOptimizerSolve.ts` decides when to solve. `optimizer-client.ts` posts the request to the worker
+   (`optimizer.worker.ts`), which calls `optimizeFull` (`optimizer-core.ts`).
 3. `optimizeFull` turns sleep, the hours since waking and the 2x event into budgets and launch variants, normalizes the
    problem, drops options that cannot fit, and calls `solveWith` (`solver/solve.ts`).
 4. The solver returns the count of each option, the split of the crafts, and a calendar that times every launch.
    `optimizeFull` reads the slots off the calendar and computes each target's probability.
-5. Back on the main thread, `finalizeSolutions` (`index.ts`) sorts the launches by ship and adds the expected drops.
-   `optimizer-views.ts`, `optimizer-tree.ts` and `optimizer-cost.ts` derive what the card shows.
+5. Back on the main thread, `useOptimizerSolve` drops an answer whose inputs have changed. For any other,
+   `finalizeSolutions` (`index.ts`) sorts the launches by ship and adds the expected drops, and the app gets every
+   solution of the answer. `optimizer-views.ts`, `optimizer-tree.ts` and `optimizer-cost.ts` derive what the card shows.
 6. In the ascension planner (`wasmegg/ascension-planner/src/lib`), `humilityOptimizer.ts` reads the Humility visit and
    its budgets from the plan, and `humilityOptimizerEngine.ts` builds the request and turns the solution into launches
    to stage.
@@ -116,6 +117,11 @@ the user has already changed.
 - A request whose `postMessage` throws, for example a `DataCloneError`, rejects with that error and leaves the pending
   map, since no reply can settle it.
 - When the worker crashes, every pending request rejects and the next one starts a new worker.
+
+**The composable.** `useOptimizerSolve.ts` is the only caller of the client. It waits for 250 ms without a change,
+creates the client on the first solve and terminates it on unmount. The app says which inputs to watch, whether they
+need a solve (`onChange`), and what to post (`begin`). `begin` runs when the solve starts, so what the app captures
+there describes the question the answer belongs to.
 
 ## Inventory and previous crafts
 
@@ -254,5 +260,7 @@ start, which can run past bedtime.
 - **`index.ts` has no path to `optimizer-core`**, so the solver stays out of the main chunk.
   `tests/unit/spec-helpers.ts` holds the in-process `optimize()` for that reason.
 - **The worker does not import the barrel**, so the loot dataset stays out of its bundle.
+- **`optimizer-request.ts` and `useOptimizerSolve.ts` import the barrel**, so in the ascension planner only the lazily
+  loaded panel may import them.
 - **`tests/arena/solvers/highs/index.ts` registers `solver/` as the arena's entry**, so the shipped solver and the
   measured one are one code path.

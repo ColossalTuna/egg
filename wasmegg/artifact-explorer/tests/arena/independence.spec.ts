@@ -103,6 +103,7 @@ const IMPLEMENTATION = [
   'optimizer-core.ts',
   'optimizer-cost.ts', // craft prices; `harness.ts` has its own `craftUnitPrices`
   'fueling.ts', // the pad's rate by tank size; `instances.ts` has its own table
+  'optimizer-request.ts', // fills in a request with `optimizer-cost.ts` and `fueling.ts`
   'optimizer-tree.ts',
   'optimizer-views.ts',
   'optimizer-worker-protocol.ts',
@@ -123,6 +124,7 @@ const IMPLEMENTATION = [
   'solver/solve.ts',
   'solver/types.ts',
   'solver/verify.ts', // the solver's calendar verifier; the arena's is `calendar.ts`
+  'useOptimizerSolve.ts',
 ];
 
 // Game data, problem construction and types. The harness states its problems with these, and none of them decides
