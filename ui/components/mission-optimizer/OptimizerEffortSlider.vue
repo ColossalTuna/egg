@@ -29,12 +29,24 @@
         @input="effort = EFFORT_LEVELS[Number(($event.target as HTMLInputElement).value)]"
       />
     </div>
-    <div class="mt-1 flex items-baseline justify-between">
-      <span v-for="level in EFFORT_LEVELS" :key="level" :class="level === effort ? currentLabelClass : labelClass">{{
-        EFFORT_META[level].short
-      }}</span>
+    <!-- Buttons, because on a phone the rail is hard to hit, and iOS moves a range input only when its thumb is dragged.
+         Each one reaches halfway to its neighbours' notches. The keyboard has the range input, so they are not tab stops. -->
+    <div class="flex items-baseline">
+      <button
+        v-for="level in EFFORT_LEVELS"
+        :key="level"
+        type="button"
+        tabindex="-1"
+        class="flex-[2] pb-2 pt-1 text-center leading-5 first:flex-1 first:text-left last:flex-1 last:text-right"
+        :class="level === effort ? currentLabelClass : labelClass"
+        :aria-label="`${EFFORT_META[level].label} effort`"
+        :aria-pressed="level === effort"
+        @click="effort = level"
+      >
+        {{ EFFORT_META[level].short }}
+      </button>
     </div>
-    <p class="mt-1 text-gray-400" :class="compact ? 'text-[11px] leading-normal' : 'text-xs'">
+    <p class="text-gray-400" :class="compact ? 'text-[11px] leading-normal' : 'text-xs'">
       {{ EFFORT_META[effort].hint }}
     </p>
   </div>
