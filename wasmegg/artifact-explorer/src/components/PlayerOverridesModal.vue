@@ -1,6 +1,6 @@
 <template>
   <TransitionRoot as="template" :show="playerOverridesModalOpen">
-    <HeadlessDialog as="div" class="fixed z-10 inset-0 overflow-y-auto" @close="closePlayerOverridesModal">
+    <HeadlessDialog as="div" class="fixed z-10 inset-0 overflow-y-auto" @close="playerOverridesModalOpen = false">
       <div class="min-h-screen text-center px-4">
         <TransitionChild
           as="template"
@@ -39,7 +39,7 @@
 
             <button
               class="absolute -top-3 right-0 inline-flex rounded-md p-2 focus:outline-none"
-              @click="closePlayerOverridesModal"
+              @click="playerOverridesModalOpen = false"
             >
               <XIcon class="h-4 w-4 text-gray-500 hover:text-gray-600" aria-hidden="true" />
             </button>
@@ -68,7 +68,7 @@
                       :level="config.shipLevels[ship]"
                       :max="shipMaxLevel(ship)"
                       :interactive="true"
-                      @set="(lvl: number) => setShipLevel(ship, lvl)"
+                      @set="(lvl: number) => (config.shipLevels[ship] = lvl)"
                     />
                   </div>
                 </div>
@@ -158,11 +158,10 @@
                       Custom
                     </span>
                     <input
+                      v-model="config.shipVisibility[ship]"
                       type="checkbox"
                       class="h-3.5 w-3.5 text-green-600 border-gray-300 rounded focus:ring-green-500 flex-shrink-0 disabled:cursor-not-allowed"
-                      :checked="config.shipVisibility[ship]"
                       :disabled="!isOverridden(ship)"
-                      @change="setShipVisibility(ship, ($event.target as HTMLInputElement).checked)"
                     />
                     <ShipStars
                       v-if="shipMaxLevel(ship) > 0"
@@ -170,7 +169,7 @@
                       :level="config.shipLevels[ship]"
                       :max="shipMaxLevel(ship)"
                       :interactive="isOverridden(ship)"
-                      @set="(lvl: number) => setShipLevel(ship, lvl)"
+                      @set="(lvl: number) => (config.shipLevels[ship] = lvl)"
                     />
                   </div>
                 </div>
@@ -201,16 +200,11 @@ import { ei, shipMaxLevel, spaceshipList, spaceshipName } from 'lib';
 import ShipStars from './ShipStars';
 
 import {
-  closePlayerOverridesModal,
   config,
   overrides,
   playerOverridesModalOpen,
   playerShipsConfig,
   releaseControlOfAllShips,
-  setOverrideShipLevel,
-  setOverrideShipVisibility,
-  setShipLevel,
-  setShipVisibility,
   takeControlOfAllShips,
 } from '@/store';
 
@@ -231,20 +225,21 @@ export default defineComponent({
     const isOverridden = (ship: Spaceship) =>
       !!(overrides.value.shipLevels[ship] || overrides.value.shipVisibility[ship]);
     const setOverridden = (ship: Spaceship, b: boolean) => {
-      setOverrideShipLevel(ship, b);
-      setOverrideShipVisibility(ship, b);
+      overrides.value.shipLevels[ship] = b;
+      overrides.value.shipVisibility[ship] = b;
     };
 
     const allShipsVisible = computed(() => spaceshipList.every(ship => config.value.shipVisibility[ship]));
     const someShipsVisible = computed(() => spaceshipList.some(ship => config.value.shipVisibility[ship]));
     const toggleAllShips = () => {
       const newValue = !allShipsVisible.value;
-      spaceshipList.forEach(ship => setShipVisibility(ship, newValue));
+      spaceshipList.forEach(ship => {
+        config.value.shipVisibility[ship] = newValue;
+      });
     };
 
     return {
       playerOverridesModalOpen,
-      closePlayerOverridesModal,
       player: playerShipsConfig,
       config,
       spaceshipList,
@@ -252,8 +247,6 @@ export default defineComponent({
       shipMaxLevel,
       isOverridden,
       setOverridden,
-      setShipLevel,
-      setShipVisibility,
       takeControlOfAllShips,
       releaseControlOfAllShips,
       allShipsVisible,

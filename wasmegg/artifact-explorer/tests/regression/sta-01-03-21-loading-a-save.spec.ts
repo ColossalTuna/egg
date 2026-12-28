@@ -135,11 +135,11 @@ describe('the gem budget the page sends', () => {
     const { state } = mountPage(page, [TARGET]);
     await settle(state);
     expect(asked[0].gemBudget).toBeUndefined();
-    store.setGemCostMode('custom');
-    store.setGemCostInput('10S');
+    store.missionFilters.value.gemBudgetEnabled = true;
+    store.gemBudget.input = '10S';
     await settle(state);
     expect(asked).toHaveLength(2);
-    expect(asked[1].gemBudget).toBe(store.effectiveGemBudget.value);
+    expect(asked[1].gemBudget).toBe(store.gemBudget.effective);
     expect(asked[1].gemBudget! / 10e24).toBeCloseTo(1, 12);
     expect(asked[1]).not.toHaveProperty('maximumCost');
   });

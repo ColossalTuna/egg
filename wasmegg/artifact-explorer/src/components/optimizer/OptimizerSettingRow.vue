@@ -30,7 +30,7 @@
         :min="min"
         :max="max"
         :model-value="manualValue"
-        @update:model-value="$emit('update:manual', $event)"
+        @update:model-value="$emit('update:manualValue', $event)"
       >
         <div class="flex items-center gap-2">
           <div class="w-20">
@@ -101,7 +101,7 @@ export default defineComponent({
   },
   emits: {
     'update:overridden': (_b: boolean) => true,
-    'update:manual': (_n: number) => true,
+    'update:manualValue': (_n: number) => true,
   },
   setup(props) {
     const { hasSave, overridden, saveEntries, min, max } = toRefs(props);

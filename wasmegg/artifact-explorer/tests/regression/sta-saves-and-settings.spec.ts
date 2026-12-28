@@ -21,7 +21,7 @@ beforeEach(async () => {
   vi.stubGlobal('localStorage', ls);
   store = await import('@/store');
   store.clearPlayerData();
-  store.setOverrideTankLevel(false);
+  store.overrides.value.tankLevel = false;
 });
 
 function backupWith(opts: {
@@ -132,7 +132,7 @@ describe('STA-22 short virtue tank arrays', () => {
     }
     store.setPlayerData(backupWith({ tankFuels: new Array(25).fill(1e9) }));
     expect(store.playerTankFuels.value).not.toBeNull();
-    store.setFuelFromTankContents(true);
+    store.missionFilters.value.fuelFromTankContents = true;
     store.setPlayerData(backupWith({ tankFuels: new Array(24).fill(1e9) }));
     expect(store.effectiveFuelByEggCapacity.value).toBeNull();
   });
@@ -187,12 +187,12 @@ describe('STA-29 stored gem budget', () => {
   };
   it('gives an enabled budget without an amount a positive one', () => {
     stored({ gemBudgetEnabled: true });
-    expect(store.effectiveGemBudget.value).toBeGreaterThan(0);
+    expect(store.gemBudget.effective).toBeGreaterThan(0);
   });
   it('ignores a price limit per ship from an older version', () => {
     stored({ maxGemCostEnabled: true, maxGemCost: 1e24, waitTimeDays: '12d' });
-    expect(store.gemCostMode.value).toBe('unlimited');
-    expect(store.effectiveGemBudget.value).toBeUndefined();
+    expect(store.missionFilters.value.gemBudgetEnabled).toBe(false);
+    expect(store.gemBudget.effective).toBeUndefined();
     expect(store.missionFilters.value).not.toHaveProperty('maxGemCost');
     expect(store.missionFilters.value.waitTimeDays).toBe('12d');
   });
@@ -218,5 +218,26 @@ describe('epic research entry with no level', () => {
     store.setPlayerData(backupWithLevellessResearch('EI1111111111111111'));
     expect(store.config.value.epicResearchFTLLevel).toBe(0);
     expect(store.config.value.epicResearchZerogLevel).toBe(0);
+  });
+});
+
+describe('damaged stored settings', () => {
+  const reload = async (key: string, stored: string) => {
+    vi.resetModules();
+    ls[`/artifact-explorer/_${key}`] = stored;
+    return import('@/store');
+  };
+
+  it.each([
+    ['config', 'config'],
+    ['overrides', 'overrides'],
+    ['extras', 'extras'],
+    ['mission_filters', 'missionFilters'],
+  ] as const)('%s falls back to the defaults', async (key, name) => {
+    const defaults = JSON.stringify(store[name].value);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const stored of ['{', 'null', '[]', '"text"', '{"targets":null,"shipLevels":null}']) {
+      expect(JSON.stringify((await reload(key, stored))[name].value), stored).toBe(defaults);
+    }
   });
 });

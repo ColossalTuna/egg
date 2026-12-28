@@ -37,30 +37,29 @@
         <optimizer-schedule-settings :model-value="missionFilters" @update:model-value="setScheduleSettings" />
 
         <div>
-          <label for="gemCostMode" class="block text-sm text-gray-600">Total gem budget</label>
+          <label for="gemBudgetEnabled" class="block text-sm text-gray-600">Total gem budget</label>
           <select
-            id="gemCostMode"
-            :value="gemCostMode"
+            id="gemBudgetEnabled"
+            v-model="missionFilters.gemBudgetEnabled"
             class="mt-1 block w-full pl-3 pr-8 py-1.5 sm:text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-blue-500 focus:border-blue-500"
-            @change="onGemModeChange"
           >
-            <option value="unlimited">Unlimited</option>
-            <option value="custom">Set a budget</option>
+            <option :value="false">Unlimited</option>
+            <option :value="true">Set a budget</option>
           </select>
-          <div v-if="gemCostMode !== 'unlimited'" class="mt-1 flex items-center gap-2">
+          <div v-if="missionFilters.gemBudgetEnabled" class="mt-1 flex items-center gap-2">
             <input
               type="text"
               aria-label="Total gem budget"
-              :value="gemCostInput"
+              :value="gemBudget.input"
               placeholder="e.g. 10S"
               class="block w-24 sm:text-sm rounded-md focus:outline-none focus:ring-blue-500 focus:border-blue-500 px-2 py-1 border border-gray-300 disabled:bg-gray-50 disabled:text-gray-400"
-              @input="setGemCostInput(($event.target as HTMLInputElement).value)"
-              @blur="normalizeGemCostDraft"
+              @input="gemBudget.input = ($event.target as HTMLInputElement).value"
+              @blur="gemBudget.normalize"
             />
             <span class="text-xs text-gray-500">gems</span>
           </div>
-          <p v-if="gemCostInvalid" class="mt-1 text-xs text-red-500">Enter an amount of 0 or more, such as 10S.</p>
-          <p v-else-if="gemCostMode === 'custom'" class="mt-1 text-xs text-gray-400">
+          <p v-if="gemBudget.invalid" class="mt-1 text-xs text-red-500">Enter an amount of 0 or more, such as 10S.</p>
+          <p v-else-if="missionFilters.gemBudgetEnabled" class="mt-1 text-xs text-gray-400">
             All launches together cost at most this many gems. 10S is 10 septillion.
           </p>
         </div>
@@ -80,11 +79,11 @@
               type="text"
               aria-label="Maximum crafting cost in golden eggs"
               :disabled="!missionFilters.maxGoldenEggCostEnabled"
-              :value="craftingCostInput"
+              :value="craftingBudget.input"
               placeholder="e.g. 25M"
               class="block w-24 sm:text-sm rounded-md focus:outline-none focus:ring-blue-500 focus:border-blue-500 px-2 py-1 border border-gray-300 disabled:bg-gray-50 disabled:text-gray-400"
-              @input="setCraftingCostInput(($event.target as HTMLInputElement).value)"
-              @blur="normalizeCraftingCostDraft"
+              @input="craftingBudget.input = ($event.target as HTMLInputElement).value"
+              @blur="craftingBudget.normalize"
             />
             <!-- Decorative: the input's aria-label names the unit. -->
             <base-icon
@@ -94,7 +93,9 @@
               aria-hidden="true"
             />
           </div>
-          <p v-if="craftingCostInvalid" class="mt-1 text-xs text-red-500">Enter an amount of 0 or more, such as 25M.</p>
+          <p v-if="craftingBudget.invalid" class="mt-1 text-xs text-red-500">
+            Enter an amount of 0 or more, such as 25M.
+          </p>
           <p v-else-if="missionFilters.maxGoldenEggCostEnabled" class="mt-1 text-xs text-gray-400">
             The plan's crafts cost at most this many golden eggs, at your current crafting prices.
           </p>
@@ -123,43 +124,38 @@
       </p>
       <div class="divide-y divide-gray-100">
         <optimizer-setting-row
+          v-model:overridden="overrides.craftingLevel"
+          v-model:manual-value="extras.craftingLevel"
           label="Crafting level"
           :has-save="playerCraftingLevel !== null"
-          :overridden="overrides.craftingLevel"
           :save-value="playerCraftingLevel"
-          :manual-value="extras.craftingLevel"
           :min="0"
           :max="30"
           max-label="/ 30"
-          @update:overridden="setOverrideCraftingLevel"
-          @update:manual="setCraftingLevel"
         />
         <optimizer-setting-row
+          v-model:overridden="overrides.previousCrafts"
+          v-model:manual-value="extras.previousCrafts"
           label="Previous crafts"
           :has-save="playerPreviousCrafts !== null"
-          :overridden="overrides.previousCrafts"
           :save-value="playerPreviousCrafts"
           :save-entries="previousCraftEntries"
-          :manual-value="extras.previousCrafts"
           :min="0"
           hint="One count, used for every artifact you're planning."
-          @update:overridden="setOverridePreviousCrafts"
-          @update:manual="setPreviousCraftCount"
         />
         <!-- The per-egg budget replaces the tank's capacity. The level still sets the fueling rate. -->
         <div :class="perEggBudget ? 'opacity-40 pointer-events-none' : ''">
           <optimizer-setting-row
+            v-model:overridden="overrides.tankLevel"
             label="Fuel tank level"
             :has-save="playerTankLevel !== null"
-            :overridden="overrides.tankLevel"
             :save-value="playerTankLevel"
             :manual-value="extras.tankLevel"
             :min="0"
             :max="maxTankLevel"
             :max-label="`/ ${maxTankLevel}`"
             :capacity="tankCapacityLabel"
-            @update:overridden="setOverrideTankLevel"
-            @update:manual="setTankLevel"
+            @update:manual-value="setTankLevel"
           />
         </div>
         <div v-if="canBudgetPerEgg" class="py-2">
@@ -168,7 +164,7 @@
               type="checkbox"
               class="mt-0.5 h-4 w-4 shrink-0 text-green-600 border-gray-300 rounded focus:ring-green-500"
               :checked="perEggBudget"
-              @change="setFuelFromTankContents(($event.target as HTMLInputElement).checked)"
+              @change="missionFilters.fuelFromTankContents = ($event.target as HTMLInputElement).checked"
             />
             <span>Only use fuel already in your tank</span>
           </label>
@@ -183,28 +179,24 @@
           </ul>
         </div>
         <optimizer-setting-row
+          v-model:overridden="overrides.epicResearchFTLLevel"
+          v-model:manual-value="config.epicResearchFTLLevel"
           label="FTL Drive Upgrades"
           :has-save="sourceFTLLevel !== null"
-          :overridden="overrides.epicResearchFTLLevel"
           :save-value="sourceFTLLevel"
-          :manual-value="config.epicResearchFTLLevel"
           :min="0"
-          :max="60"
-          max-label="/ 60"
-          @update:overridden="setOverrideFTL"
-          @update:manual="setEpicResearchFTLLevel"
+          :max="MAX_FTL_LEVEL"
+          :max-label="`/ ${MAX_FTL_LEVEL}`"
         />
         <optimizer-setting-row
+          v-model:overridden="overrides.epicResearchZerogLevel"
+          v-model:manual-value="config.epicResearchZerogLevel"
           label="Zero-g Quantum Containment"
           :has-save="sourceZerogLevel !== null"
-          :overridden="overrides.epicResearchZerogLevel"
           :save-value="sourceZerogLevel"
-          :manual-value="config.epicResearchZerogLevel"
           :min="0"
-          :max="10"
-          max-label="/ 10"
-          @update:overridden="setOverrideZerog"
-          @update:manual="setEpicResearchZerogLevel"
+          :max="MAX_ZEROG_LEVEL"
+          :max-label="`/ ${MAX_ZEROG_LEVEL}`"
         />
       </div>
     </section>
@@ -217,7 +209,7 @@
       <button
         type="button"
         class="w-full flex items-center justify-center px-3 py-1.5 border border-gray-300 shadow-sm text-sm rounded-md text-gray-600 bg-gray-100 hover:bg-gray-200 focus:outline-none"
-        @click="openPlayerOverridesModal"
+        @click="playerOverridesModalOpen = true"
       >
         Edit ships…
       </button>
@@ -242,6 +234,7 @@ import {
   parseDurationDays,
   spaceshipList,
 } from 'lib';
+import { MAX_FTL_LEVEL, MAX_ZEROG_LEVEL } from 'lib/mission-optimizer/missions';
 import BaseIcon from 'ui/components/BaseIcon.vue';
 import BaseInput from 'ui/components/BaseInput.vue';
 import PlayerIdForm from 'ui/components/PlayerIdForm.vue';
@@ -252,24 +245,16 @@ import OptimizerSettingRow from './OptimizerSettingRow.vue';
 
 import {
   config,
+  craftingBudget,
   currentOptimizerArtifactIds,
-  gemCostMode,
-  gemCostInput,
-  gemCostInvalid,
-  craftingCostInput,
-  craftingCostInvalid,
-  setGemCostMode,
-  setGemCostInput,
-  setCraftingCostInput,
-  normalizeGemCostDraft,
-  normalizeCraftingCostDraft,
   effectiveConfig,
   effectiveFuelByEggCapacity,
   effectiveFuelTankCapacity,
   extras,
+  gemBudget,
   missionFilters,
-  openPlayerOverridesModal,
   overrides,
+  playerOverridesModalOpen,
   playerCraftingLevel,
   playerGoldenEggs,
   playerPreviousCrafts,
@@ -277,20 +262,9 @@ import {
   playerShipsConfig,
   playerTankFuels,
   playerTankLevel,
-  setCraftingLevel,
-  setEpicResearchFTLLevel,
-  setEpicResearchZerogLevel,
-  setFuelFromTankContents,
   setMaxGoldenEggCostEnabled,
-  setOverrideCraftingLevel,
-  setOverrideFTL,
-  setOverridePreviousCrafts,
-  setOverrideTankLevel,
-  setOverrideZerog,
-  setPreviousCraftCount,
   setScheduleSettings,
   setTankLevel,
-  type GemCostMode,
 } from '@/store';
 
 export default defineComponent({
@@ -371,8 +345,6 @@ export default defineComponent({
     const totalShips = spaceshipList.length;
     const shipsVisibleCount = computed(() => spaceshipList.filter(s => effectiveConfig.value.shipVisibility[s]).length);
 
-    const onGemModeChange = (event: Event) => setGemCostMode((event.target as HTMLSelectElement).value as GemCostMode);
-
     return {
       waitTimeDraft,
       onWaitTimeInput,
@@ -386,40 +358,24 @@ export default defineComponent({
       canBudgetPerEgg,
       perEggBudget,
       perEggBudgetEntries,
-      setFuelFromTankContents,
       totalShips,
       shipsVisibleCount,
-      gemCostInput,
-      gemCostMode,
-      gemCostInvalid,
-      craftingCostInput,
-      craftingCostInvalid,
-      setGemCostInput,
-      setCraftingCostInput,
-      onGemModeChange,
-      normalizeGemCostDraft,
-      normalizeCraftingCostDraft,
       setScheduleSettings,
+      MAX_FTL_LEVEL,
+      MAX_ZEROG_LEVEL,
       config,
+      craftingBudget,
       extras,
+      gemBudget,
       overrides,
       missionFilters,
+      playerOverridesModalOpen,
       playerCraftingLevel,
       playerGoldenEggs,
       playerPreviousCrafts,
       playerTankLevel,
-      setCraftingLevel,
-      setPreviousCraftCount,
       setTankLevel,
-      setEpicResearchFTLLevel,
-      setEpicResearchZerogLevel,
-      setOverrideCraftingLevel,
-      setOverridePreviousCrafts,
-      setOverrideTankLevel,
-      setOverrideFTL,
-      setOverrideZerog,
       setMaxGoldenEggCostEnabled,
-      openPlayerOverridesModal,
     };
   },
 });

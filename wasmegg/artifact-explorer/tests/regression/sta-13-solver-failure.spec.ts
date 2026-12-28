@@ -38,7 +38,7 @@ it('shows a solver failure as an error, not as a plan that launches nothing', as
   vi.stubGlobal('localStorage', memoryStorage());
   const store = await import('@/store');
   const page = (await import('@/components/ArtifactMissionOptimizer.vue')).default;
-  store.setWaitTimeDays('2d');
+  store.missionFilters.value.waitTimeDays = '2d';
   const { state } = mountPage(page, ['lunar-totem-4']);
   await settle(state);
   expect(state.computeError).toContain('HiGHS failed: HiGHS error -1');

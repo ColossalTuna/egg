@@ -2,11 +2,10 @@
   <div class="lg:grid lg:grid-cols-[minmax(280px,340px)_1fr] lg:gap-6 space-y-6 lg:space-y-0">
     <div class="lg:sticky lg:top-4 self-start">
       <optimizer-sidebar
+        v-model:wait-time-days="missionFilters.waitTimeDays"
         :player-id="playerId"
-        :wait-time-days="waitTimeDays"
         :time-budget-invalid="!timeBudgetValid"
         @submit-player-id="submitPlayerId"
-        @update:wait-time-days="setWaitTimeDays"
       />
     </div>
 
@@ -92,11 +91,9 @@ import {
   effectiveFuelByEggCapacity,
   effectiveFuelTankCapacity,
   effectiveTankLevel,
-  effectiveGemBudget,
-  effectiveCraftingBudget,
   costBudgetsValid,
-  craftingCostInvalid,
-  gemCostInvalid,
+  craftingBudget,
+  gemBudget,
   effectivePreviousCraftsOverride,
   effectiveCraftingLevel,
   effectiveScheduleArgs,
@@ -107,7 +104,6 @@ import {
   scheduleInvalid,
   clearPlayerData,
   setPlayerData,
-  setWaitTimeDays,
 } from '@/store';
 import { formatBudgetValue } from '@/store/budget-input';
 import { EFFORT_LAUNCH_PERIOD_SECONDS, type EffortLevel } from 'lib/mission-optimizer/effort';
@@ -151,7 +147,6 @@ export default defineComponent({
   setup(props) {
     const { artifactIds } = toRefs(props);
 
-    const waitTimeDays = computed(() => missionFilters.value.waitTimeDays);
     const timeBudgetValid = computed(
       () => Number.isFinite(effectiveWaitTimeSeconds.value) && effectiveWaitTimeSeconds.value > 0
     );
@@ -205,8 +200,8 @@ export default defineComponent({
     // Names the first field that blocks a solve. Shown only while `inputsValid` is false.
     const invalidBudgetMessage = computed(() => {
       if (!timeBudgetValid.value) return 'Enter a time budget, such as 30 (days), 12d12h or 10h5m.';
-      if (gemCostInvalid.value) return 'Enter a total gem budget, such as 10S.';
-      if (craftingCostInvalid.value) return 'Enter a maximum crafting cost, such as 25M.';
+      if (gemBudget.invalid) return 'Enter a total gem budget, such as 10S.';
+      if (craftingBudget.invalid) return 'Enter a maximum crafting cost, such as 25M.';
       return 'Enter the time left in the 2× mission capacity event, such as 48h.';
     });
     // Stands for the inventory in `questionKey`: it is replaced whole, so counting replacements catches every change.
@@ -238,8 +233,8 @@ export default defineComponent({
           : effectiveFuelTankCapacity.value,
         // Sets the fueling rate, which the per-egg budget above does not show.
         tank: effectiveTankLevel.value,
-        price: effectiveGemBudget.value,
-        craftBudget: effectiveCraftingBudget.value,
+        price: gemBudget.effective,
+        craftBudget: craftingBudget.effective,
         effort: missionFilters.value.effort,
         schedule: effectiveScheduleArgs.value,
         valid: inputsValid.value,
@@ -293,8 +288,8 @@ export default defineComponent({
           fuelByEgg: effectiveFuelByEggCapacity.value ?? undefined,
           timeSeconds: effectiveWaitTimeSeconds.value,
           schedule,
-          gemBudget: effectiveGemBudget.value,
-          craftingBudget: effectiveCraftingBudget.value,
+          gemBudget: gemBudget.effective,
+          craftingBudget: craftingBudget.effective,
         });
         const requested = {
           time: input.timeCapacityPerSlot,
@@ -336,8 +331,7 @@ export default defineComponent({
     const dimSolution = computed(() => computing.value && solutionViews.value.length > 0);
 
     return {
-      waitTimeDays,
-      setWaitTimeDays,
+      missionFilters,
       dimSolution,
       snapshot,
       inputsValid,
