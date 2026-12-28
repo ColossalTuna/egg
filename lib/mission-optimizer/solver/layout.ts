@@ -476,21 +476,23 @@ export interface PlanLayout {
   stats: LayoutStats;
 }
 
-// Lays out the plan of `counts` launches per group, split over the slots as the MILP's class columns have it, or, when
-// `given` holds a calendar, as that has it. `judge` scores group counts, higher being better, and picks what is trimmed
-// or demoted. Without a sleep window nothing should need trimming before the pad stage, so a slot the verifier rejects
+// What `layOutPlan` lays out. The split over the slots comes from the MILP's class columns or from a calendar.
+export type LayoutRequest = {
+  model: Model;
+  layout: Layout;
+  counts: readonly number[];
+  options: readonly LaunchOption[];
+  solve: MilpSolve;
+  judge: Judge;
+  verify?: typeof slotFault;
+} & ({ columnValues: Float64Array; given?: undefined } | { given: readonly (readonly CalendarLaunch[])[] });
+
+// Lays out the plan of `counts` launches per group, split over the slots as the class columns in `columnValues` have it,
+// or as the calendar `given` has it. `judge` scores group counts, higher being better, and picks what is trimmed or
+// demoted. Without a sleep window nothing should need trimming before the pad stage, so a slot the verifier rejects
 // throws.
-export function layOutPlan(
-  model: Model,
-  layout: Layout,
-  columnValues: Float64Array,
-  counts: readonly number[],
-  options: readonly LaunchOption[],
-  solve: MilpSolve,
-  judge: Judge,
-  verify: typeof slotFault = slotFault,
-  given?: readonly (readonly CalendarLaunch[])[]
-): PlanLayout {
+export function layOutPlan(request: LayoutRequest): PlanLayout {
+  const { model, layout, counts, options, solve, judge, verify = slotFault } = request;
   const { day } = model;
   const onPad = model.fuelingRate > 0;
   // With the pad and a sleep window, the slots are laid out against a window that closes a little early, as the MILP's
@@ -520,10 +522,10 @@ export function layOutPlan(
   };
 
   let slots: ClassLaunch[][];
-  if (given) {
-    slots = flyGiven(given, ctx);
+  if (request.given) {
+    slots = flyGiven(request.given, ctx);
   } else if (day === null) {
-    slots = balance(slotDemand(columnValues, ctx), ctx).map((slotCounts, k) => {
+    slots = balance(slotDemand(request.columnValues, ctx), ctx).map((slotCounts, k) => {
       const launches = promote(backToBack(slotCounts, ctx), ctx);
       assertVerifies(launches, `slot ${k} laid back to back fails verification`, ctx);
       return launches;
@@ -538,7 +540,7 @@ export function layOutPlan(
       limits: LAYOUT_LIMITS,
       weighDrops: onPad,
     };
-    slots = slotDemand(columnValues, ctx).map((slotCounts, k) => layOutBest(slotCounts, k, daysCtx));
+    slots = slotDemand(request.columnValues, ctx).map((slotCounts, k) => layOutBest(slotCounts, k, daysCtx));
     shortenBusiest(slots, daysCtx);
   }
 

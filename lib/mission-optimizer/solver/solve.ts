@@ -471,17 +471,15 @@ function withoutWindow(
     counts[g] += plain.allocation[option];
   }
   if (!plain.calendar || launchesNothing(counts)) return null;
-  const laid = layOutPlan(
+  const laid = layOutPlan({
     model,
-    layoutOf(model, 'oa'),
-    new Float64Array(0),
+    layout: layoutOf(model, 'oa'),
     counts,
-    problem.options,
+    options: problem.options,
     solve,
-    c => judged(model, c),
-    slotFault,
-    plain.calendar
-  );
+    judge: c => judged(model, c),
+    given: plain.calendar,
+  });
   if (!(judged(model, laid.counts) > judged(model, noLaunches(model)))) return null;
   // Promotion happened in this layout, and the rest of the work in the windowless solve's.
   const layoutStats: LayoutStats = plain.layoutStats
@@ -527,7 +525,15 @@ export function solveWith(
   // The layout can trim, demote or promote launches. So the plan it returns is judged again, and everything reported
   // describes that plan.
   const judge = (c: readonly number[]) => judged(model, c);
-  const laid = layOutPlan(model, layoutOf(model, 'oa'), best.columnValues, best.counts, problem.options, solve, judge);
+  const laid = layOutPlan({
+    model,
+    layout: layoutOf(model, 'oa'),
+    columnValues: best.columnValues,
+    counts: best.counts,
+    options: problem.options,
+    solve,
+    judge,
+  });
   const { counts, calendar, stats: layoutStats } = laid;
   layoutStats.plannedLogJoint = best.value;
   const unchanged = layoutStats.launchesTrimmed === 0 && !layoutStats.launchesDemoted && !layoutStats.launchesPromoted;

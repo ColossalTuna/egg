@@ -238,16 +238,16 @@ export function layOutSlots(
     for (let k = 0; k < model.slots; k++) columns[nCol(layout, layout.classOf[g], k)] += launches;
     return launches * model.slots;
   });
-  const laid = layOutPlan(
+  const laid = layOutPlan({
     model,
     layout,
-    columns,
+    columnValues: columns,
     counts,
-    problem.options,
+    options: problem.options,
     solve,
-    judge ?? (c => steeringLogJoint(model, c)),
-    verify
-  );
+    judge: judge ?? (c => steeringLogJoint(model, c)),
+    verify,
+  });
   const allocation = new Array<number>(problem.options.length).fill(0);
   model.groups.forEach((grp, g) => (allocation[grp.members[0]] = laid.counts[g]));
   return { model, laid, allocation };
