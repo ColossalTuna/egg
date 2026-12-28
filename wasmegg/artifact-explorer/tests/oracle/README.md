@@ -16,17 +16,13 @@ loot data it was found with.
 ```sh
 pnpm test                         # calibration probes and the smoke tier, seconds
 pnpm test:oracle                  # adds the deep campaign, 25 minutes by default
-pnpm repro random-single:1234     # prints one instance, the solver's plan and the oracle's
 ```
-
-`pnpm repro` runs on `vite-node`, which `package.json` does not list, so the command fails until it is installed.
 
 | Variable                | Default | Meaning                                                                                                             |
 | ----------------------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
 | `ORACLE_TIME_BUDGET_MS` | 25 min  | wall-clock budget of the deep campaign, which fails if it gets through 50 instances or fewer                        |
 | `ORACLE_GAP_TOL`        | `1e-3`  | largest tolerated optimality gap, in absolute probability                                                           |
 | `ORACLE_SEED_BASE`      | `1000`  | first seed of the deep campaign; change it for fresh instances (the smoke tier always runs seeds 1 to 3 per family) |
-| `ORACLE_REPRO`          | none    | the `<family>:<seed>` for `pnpm repro` when it is given no argument                                                 |
 
 The smoke tier tolerates a gap of 0.05, or `ORACLE_GAP_TOL` if that is larger. The deep campaign uses `ORACLE_GAP_TOL`.
 

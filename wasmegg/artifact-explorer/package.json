@@ -42,7 +42,6 @@
     "arena": "ARENA=${ARENA:-smoke} vitest run tests/arena/invariants.spec.ts --disable-console-intercept",
     "arena:check": "vitest run tests/arena/independence.spec.ts",
     "coverage": "vitest run --coverage",
-    "test:watch": "vitest",
-    "repro": "vite-node -c vitest.config.ts tests/oracle/repro.ts --"
+    "test:watch": "vitest"
   }
 }
