@@ -31,7 +31,6 @@ import {
   OverrideFlags,
 } from './schema';
 import { formatBudgetValue, normalizeBudgetInput, parseBudgetInput } from '@/store/budget-input';
-import type { EffortLevel } from 'lib/mission-optimizer/effort';
 import { clampTankLevel } from 'lib/mission-optimizer/fueling';
 import { readPlayerData } from 'lib/mission-optimizer/player-data';
 import {
@@ -381,10 +380,6 @@ export const effectiveFuelByEggCapacity = computed<Map<ei.Egg, number> | null>((
 
 export function setFuelFromTankContents(enabled: boolean): void {
   missionFilters.value.fuelFromTankContents = enabled;
-}
-
-export function setEffort(level: EffortLevel): void {
-  missionFilters.value.effort = level;
 }
 
 export function setMaxGoldenEggCostEnabled(enabled: boolean): void {

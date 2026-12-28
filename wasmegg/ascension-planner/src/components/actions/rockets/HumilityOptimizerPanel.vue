@@ -82,23 +82,7 @@
           </p>
         </div>
 
-        <div>
-          <span class="block text-xs font-medium text-gray-700">Effort</span>
-          <div class="mt-1 inline-flex rounded-md border border-gray-200 bg-white overflow-hidden" role="group">
-            <button
-              v-for="level in EFFORT_LEVELS"
-              :key="level"
-              type="button"
-              class="px-2.5 py-1 text-[11px] border-r border-gray-200 last:border-r-0"
-              :class="settings.effort === level ? 'bg-blue-600 text-white' : 'text-gray-600 hover:bg-gray-50'"
-              :aria-pressed="settings.effort === level"
-              @click="patch({ effort: level })"
-            >
-              {{ EFFORT_META[level].label }}
-            </button>
-          </div>
-          <p class="mt-1 text-[11px] text-gray-400 leading-normal">{{ EFFORT_META[settings.effort].hint }}</p>
-        </div>
+        <OptimizerEffortSlider compact :model-value="settings.effort" @update:model-value="patch({ effort: $event })" />
 
         <div>
           <span class="block text-xs font-medium text-gray-700">Fuel</span>
@@ -371,12 +355,12 @@ import { computed, ref, watch } from 'vue';
 
 import { fuelTankSizes, iconURL } from 'lib';
 import { formatProbabilityForDisplay, solutionView } from 'lib/mission-optimizer';
-import { EFFORT_LEVELS, EFFORT_META } from 'lib/mission-optimizer/effort';
 import { scheduleArgsOf } from 'lib/mission-optimizer/schedule-settings';
 import { useOptimizerSolve } from 'lib/mission-optimizer/useOptimizerSolve';
 import { getSimulationContext } from 'lib/planners/engine/adapter';
 import { fuelForLaunches } from 'lib/planners/rockets/launches';
 import InlineSpinner from 'ui/components/planners/InlineSpinner.vue';
+import OptimizerEffortSlider from 'ui/components/mission-optimizer/OptimizerEffortSlider.vue';
 import OptimizerLaunchPlan from 'ui/components/mission-optimizer/OptimizerLaunchPlan.vue';
 import OptimizerScheduleSettings from 'ui/components/mission-optimizer/OptimizerScheduleSettings.vue';
 import OptimizerSolutionCard from 'ui/components/mission-optimizer/OptimizerSolutionCard.vue';

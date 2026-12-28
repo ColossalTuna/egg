@@ -32,54 +32,7 @@
           <p v-else class="mt-1 text-xs text-gray-400">The longest the plan may take. A bare number is days.</p>
         </div>
 
-        <div>
-          <span class="text-sm text-gray-600">Effort</span>
-          <div
-            ref="effortTrack"
-            role="slider"
-            tabindex="0"
-            aria-label="Effort"
-            :aria-valuemin="0"
-            :aria-valuemax="EFFORT_LEVELS.length - 1"
-            :aria-valuenow="effortIndex"
-            :aria-valuetext="EFFORT_META[missionFilters.effort].label"
-            class="relative mt-2 h-6 cursor-pointer select-none touch-none focus:outline-none"
-            @pointerdown="onTrackPointerDown"
-            @pointermove="onTrackPointerMove"
-            @pointerup="onTrackPointerUp"
-            @pointercancel="onTrackPointerUp"
-            @keydown="onTrackKeydown"
-          >
-            <div ref="effortRail" class="absolute inset-x-2 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-gray-200">
-              <div
-                class="absolute left-0 top-0 h-full rounded-full bg-green-500"
-                :style="{ width: `${(effortIndex / (EFFORT_LEVELS.length - 1)) * 100}%` }"
-              ></div>
-              <span
-                v-for="(lvl, i) in EFFORT_LEVELS"
-                :key="lvl"
-                class="absolute top-1/2 rounded-full border-2 -translate-x-1/2 -translate-y-1/2 transition-all"
-                :class="[
-                  i === effortIndex
-                    ? 'h-4 w-4 border-green-600 bg-white shadow ring-1 ring-green-600/20'
-                    : i < effortIndex
-                      ? 'h-3 w-3 border-green-500 bg-green-500'
-                      : 'h-3 w-3 border-gray-300 bg-white',
-                ]"
-                :style="{ left: `${(i / (EFFORT_LEVELS.length - 1)) * 100}%` }"
-              ></span>
-            </div>
-          </div>
-          <div class="mt-1 flex items-baseline justify-between">
-            <span
-              v-for="lvl in EFFORT_LEVELS"
-              :key="'lbl-' + lvl"
-              :class="lvl === missionFilters.effort ? 'text-sm font-bold text-gray-900' : 'text-[11px] text-gray-400'"
-              >{{ EFFORT_META[lvl].short }}</span
-            >
-          </div>
-          <p class="mt-1 text-xs text-gray-400">{{ EFFORT_META[missionFilters.effort].hint }}</p>
-        </div>
+        <optimizer-effort-slider v-model="missionFilters.effort" />
 
         <optimizer-schedule-settings :model-value="missionFilters" @update:model-value="setScheduleSettings" />
 
@@ -293,6 +246,7 @@ import BaseIcon from 'ui/components/BaseIcon.vue';
 import BaseInput from 'ui/components/BaseInput.vue';
 import PlayerIdForm from 'ui/components/PlayerIdForm.vue';
 import LootDataCredit from '@/components/LootDataCredit.vue';
+import OptimizerEffortSlider from 'ui/components/mission-optimizer/OptimizerEffortSlider.vue';
 import OptimizerScheduleSettings from 'ui/components/mission-optimizer/OptimizerScheduleSettings.vue';
 import OptimizerSettingRow from './OptimizerSettingRow.vue';
 
@@ -324,7 +278,6 @@ import {
   playerTankFuels,
   playerTankLevel,
   setCraftingLevel,
-  setEffort,
   setEpicResearchFTLLevel,
   setEpicResearchZerogLevel,
   setFuelFromTankContents,
@@ -339,7 +292,6 @@ import {
   setTankLevel,
   type GemCostMode,
 } from '@/store';
-import { EFFORT_LEVELS, EFFORT_META } from 'lib/mission-optimizer/effort';
 
 export default defineComponent({
   components: {
@@ -347,6 +299,7 @@ export default defineComponent({
     BaseInput,
     PlayerIdForm,
     LootDataCredit,
+    OptimizerEffortSlider,
     OptimizerScheduleSettings,
     OptimizerSettingRow,
   },
@@ -418,61 +371,6 @@ export default defineComponent({
     const totalShips = spaceshipList.length;
     const shipsVisibleCount = computed(() => spaceshipList.filter(s => effectiveConfig.value.shipVisibility[s]).length);
 
-    const effortTrack = ref<HTMLElement | null>(null);
-    const effortRail = ref<HTMLElement | null>(null);
-    const dragging = ref(false);
-    const effortIndex = computed(() => Math.max(0, EFFORT_LEVELS.indexOf(missionFilters.value.effort)));
-
-    function setEffortByIndex(i: number) {
-      const clamped = Math.min(EFFORT_LEVELS.length - 1, Math.max(0, i));
-      setEffort(EFFORT_LEVELS[clamped]);
-    }
-
-    // Measured against the rail, which the notches span end to end. The track is wider.
-    function selectFromClientX(clientX: number) {
-      const rect = (effortRail.value ?? effortTrack.value)?.getBoundingClientRect();
-      if (!rect || rect.width <= 0) return;
-      const ratio = (clientX - rect.left) / rect.width;
-      setEffortByIndex(Math.round(ratio * (EFFORT_LEVELS.length - 1)));
-    }
-
-    function onTrackPointerDown(e: PointerEvent) {
-      e.preventDefault();
-      effortTrack.value?.focus();
-      effortTrack.value?.setPointerCapture?.(e.pointerId);
-      dragging.value = true;
-      selectFromClientX(e.clientX);
-    }
-    function onTrackPointerMove(e: PointerEvent) {
-      if (!dragging.value) return;
-      selectFromClientX(e.clientX);
-    }
-    function onTrackPointerUp(e: PointerEvent) {
-      dragging.value = false;
-      effortTrack.value?.releasePointerCapture?.(e.pointerId);
-    }
-    function onTrackKeydown(e: KeyboardEvent) {
-      switch (e.key) {
-        case 'ArrowLeft':
-        case 'ArrowDown':
-          setEffortByIndex(effortIndex.value - 1);
-          break;
-        case 'ArrowRight':
-        case 'ArrowUp':
-          setEffortByIndex(effortIndex.value + 1);
-          break;
-        case 'Home':
-          setEffortByIndex(0);
-          break;
-        case 'End':
-          setEffortByIndex(EFFORT_LEVELS.length - 1);
-          break;
-        default:
-          return;
-      }
-      e.preventDefault();
-    }
-
     const onGemModeChange = (event: Event) => setGemCostMode((event.target as HTMLSelectElement).value as GemCostMode);
 
     return {
@@ -501,16 +399,7 @@ export default defineComponent({
       onGemModeChange,
       normalizeGemCostDraft,
       normalizeCraftingCostDraft,
-      EFFORT_LEVELS,
       setScheduleSettings,
-      EFFORT_META,
-      effortTrack,
-      effortRail,
-      effortIndex,
-      onTrackPointerDown,
-      onTrackPointerMove,
-      onTrackPointerUp,
-      onTrackKeydown,
       config,
       extras,
       overrides,
