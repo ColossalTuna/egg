@@ -240,4 +240,11 @@ describe('damaged stored settings', () => {
       expect(JSON.stringify((await reload(key, stored))[name].value), stored).toBe(defaults);
     }
   });
+
+  it('config falls back to the defaults when only its targets are missing', async () => {
+    const defaults = JSON.stringify(store.config.value);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stored = JSON.stringify({ ...store.config.value, targets: null });
+    expect(JSON.stringify((await reload('config', stored)).config.value)).toBe(defaults);
+  });
 });
